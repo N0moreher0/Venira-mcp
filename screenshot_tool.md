@@ -9,7 +9,7 @@ Look at the host screen and control it. Zero npm packages; the engine is tools/s
 A missing OS helper returns [screen_unsupported].
 
 ## Tools
-- screen_inspect: capture, then return numbered UI elements (a11y or edge detection) and a marked JPEG. skip_if_unchanged skips work on an unchanged screen.
+- screen_inspect: capture, then return numbered UI elements (a11y or edge detection) and a marked JPEG. include_image=false returns the map without the image (cheaper for repeated checks); crop_box / max_output_width / jpeg_quality keep the image small. skip_if_unchanged skips work on an unchanged screen.
 - screen_act: up to 40 actions (click, double_click, right_click, type, hotkey, scroll, wait), then a verify capture.
 
 ## Approval (lib/screen-policy.ts)

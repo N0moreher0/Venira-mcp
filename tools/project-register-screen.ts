@@ -425,10 +425,13 @@ export function registerScreenTools(server: McpServer): void {
           .max(95)
           .optional()
           .describe("JPEG quality (default 80)."),
+        include_image: flag01
+          .optional()
+          .describe("Attach the marked screenshot as an image block (default true). Set false for a text-only element map when you do not need to see the screen - far cheaper on repeated checks."),
         reason: reason_,
       },
     },
-    (args) => runScreenInspect(args as Record<string, unknown>),
+    (args) => runScreenInspect(args as Record<string, unknown>, args.include_image !== false),
   );
 
   server.registerTool(
@@ -465,9 +468,12 @@ export function registerScreenTools(server: McpServer): void {
           .describe("true (default) captures again afterwards and reports the change."),
         approval_id: z.string().max(100).optional().describe("Id of a granted approval, to retry."),
         approval_wait_s: z.number().min(0).max(45).optional().describe("Seconds to wait for the grant."),
+        include_image: flag01
+          .optional()
+          .describe("Attach the verify screenshot as an image block (default true). Set false for a text-only result when you do not need to see the screen."),
         reason: reason_,
       },
     },
-    (args) => runScreenAct(args as Record<string, unknown>),
+    (args) => runScreenAct(args as Record<string, unknown>, args.include_image !== false),
   );
 }

@@ -9,6 +9,7 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 - `screen_inspect` / `screen_act`: zero-dependency screen capture and control (`tools/screenshot.ts`).
 - `screen_act` approval follows the security profile (`lib/screen-policy.ts`), no new env variable. `npm run test:screen-policy`.
 - `VENIRA_TOOL_MODE=minimal` now advertises **3** tools (`execute_js`, `shell_status`, `screen_inspect`): the model receives the screenshot as a real image block next to the JSON envelope and element map. Minimal budget ceiling 8 347 B -> 10 621 B (+2.3 KB). `raw("screen_inspect")` in `execute_js` still returns the JSON map only; `screen_act` stays behind `raw`.
+- `screen_inspect` / `screen_act` take `include_image` (default `true`); `false` returns the text-only element map - no image block, no base64 in context. Minimal budget ceiling 10 621 B -> 11 019 B.
 
 ### Added - audit attribution (`parent_call_id`) + tool-mode benchmark (Phase 4/5)
 
