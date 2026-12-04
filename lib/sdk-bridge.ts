@@ -81,6 +81,9 @@ export const SDK_BRIDGE_OPS: ReadonlySet<string> = new Set([
   "health",
   "trace_status",
   "shell_cancel_session",
+  // screen vision + host control (tools/screenshot.ts)
+  "screen_inspect",
+  "screen_act",
 ]);
 
 /** Envelopes whose error means the snippet must STOP (roadmap Phase 4). */

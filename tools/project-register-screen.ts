@@ -1,0 +1,473 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { buildEnvelope, errorEnvelope, newRequestId, stringify } from "../lib/output.js";
+import type { ToolResult } from "../lib/output.js";
+import { config, flag01, reason_ } from "./project-schema.js";
+import {
+  inspectScreenUI,
+  interactWithUI,
+  toVisionMap,
+} from "./screenshot.js";
+import type { ActionCommand, CaptureOptions } from "./screenshot.js";
+import * as approvals from "../lib/approvals.js";
+import {
+  awaitApprovalGrant,
+  buildApprovalPayload,
+  parseApprovalWaitSeconds,
+  redeemApproval,
+  requestApproval,
+} from "../lib/approval-gate.js";
+import { preflightReason, riskOfAction, screenApprovalLevel } from "../lib/screen-policy.js";
+import { resolveSecurityProfile } from "../lib/security-profile.js";
+import { SESSION_ID } from "../lib/session.js";
+import { redactSecrets } from "../lib/shell-policy.js";
+import { WORKSPACE } from "../lib/workspace.js";
+
+// Screen tools: the "eyes" (screen_inspect) and the "hands" (screen_act).
+//
+// The engine lives in tools/screenshot.ts (one file, zero npm packages): Windows uses a
+// resident PowerShell worker, macOS uses screencapture + osascript, Linux uses
+// grim/maim/scrot/import + xdotool/ydotool. A missing OS helper yields a clear
+// [screen_unsupported] error; it never takes the server down.
+
+const clickAction = z.object({
+  type: z.enum(["click", "double_click", "right_click"]).describe("What to click."),
+  element_id: z
+    .number()
+    .int()
+    .min(1)
+    .max(10000)
+    .optional()
+    .describe("Element id from the last screen_inspect (preferred over x/y)."),
+  x: z
+    .number()
+    .int()
+    .min(0)
+    .max(100000)
+    .optional()
+    .describe("Global physical x, when no element id is given."),
+  y: z
+    .number()
+    .int()
+    .min(0)
+    .max(100000)
+    .optional()
+    .describe("Global physical y, when no element id is given."),
+});
+
+const typeAction = z.object({
+  type: z.literal("type").describe("Type text."),
+  text: z.string().min(1).max(4000).describe("The text to type."),
+  element_id: z
+    .number()
+    .int()
+    .min(1)
+    .max(10000)
+    .optional()
+    .describe("Element id to click and focus before typing."),
+  clear_before: flag01.optional().describe("true clears the focused field first (Ctrl+A, Backspace)."),
+});
+
+const hotkeyAction = z.object({
+  type: z.literal("hotkey").describe("Press a key combination."),
+  keys: z
+    .array(z.string().min(1).max(30))
+    .min(1)
+    .max(8)
+    .describe("Key names, e.g. [\"LeftControl\",\"S\"]."),
+});
+
+const scrollAction = z.object({
+  type: z.literal("scroll").describe("Scroll the surface under the cursor."),
+  direction: z.enum(["up", "down", "left", "right"]).describe("Scroll direction."),
+  amount: z.number().int().min(1).max(50).optional().describe("Scroll steps (default 3)."),
+});
+
+const waitAction = z.object({
+  type: z.literal("wait").describe("Wait for the UI to react."),
+  ms: z.number().int().min(0).max(60000).describe("How long to wait, in milliseconds."),
+});
+
+const actionSchema = z.discriminatedUnion("type", [
+  clickAction,
+  typeAction,
+  hotkeyAction,
+  scrollAction,
+  waitAction,
+]);
+
+/** Read one optional number out of the raw tool arguments. */
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** Map the snake_case tool arguments onto the engine options. */
+function captureOptionsFrom(args: Record<string, unknown>): CaptureOptions {
+  const options: CaptureOptions = {};
+  if (typeof args.window_title === "string") options.windowTitle = args.window_title;
+  if (typeof args.monitor_index === "number") options.monitorIndex = args.monitor_index;
+  if (Array.isArray(args.crop_box) && args.crop_box.length === 4) {
+    const [x1, y1, x2, y2] = args.crop_box as number[];
+    options.cropBox = [x1, y1, x2, y2];
+  }
+  if (typeof args.zoom_element_id === "number") options.zoomElementId = args.zoom_element_id;
+  if (typeof args.confidence_threshold === "number") options.confidenceThreshold = args.confidence_threshold;
+  if (typeof args.iou_threshold === "number") options.iouThreshold = args.iou_threshold;
+  if (typeof args.max_elements === "number") options.maxElements = args.max_elements;
+  if (typeof args.skip_if_unchanged === "boolean") options.skipIfUnchanged = args.skip_if_unchanged;
+  if (typeof args.max_output_width === "number") options.maxOutputWidth = args.max_output_width;
+  if (typeof args.jpeg_quality === "number") options.jpegQuality = args.jpeg_quality;
+  return options;
+}
+
+/** Map the raw action list onto the engine commands. */
+function actionsFrom(args: Record<string, unknown>): ActionCommand[] {
+  const raw = Array.isArray(args.actions) ? args.actions : [];
+  return raw.map((entry) => {
+    const item = (entry ?? {}) as Record<string, unknown>;
+    const type = String(item.type ?? "");
+    switch (type) {
+      case "click":
+      case "double_click":
+      case "right_click":
+        return {
+          type,
+          elementId: optionalNumber(item.element_id),
+          x: optionalNumber(item.x),
+          y: optionalNumber(item.y),
+        };
+      case "type":
+        return {
+          type: "type",
+          text: String(item.text ?? ""),
+          elementId: optionalNumber(item.element_id),
+          clearBefore: item.clear_before === true,
+        };
+      case "hotkey":
+        return {
+          type: "hotkey",
+          keys: (Array.isArray(item.keys) ? item.keys : []).map((key) => String(key)),
+        };
+      case "scroll":
+        return {
+          type: "scroll",
+          direction: String(item.direction ?? "down") as "up" | "down" | "left" | "right",
+          amount: optionalNumber(item.amount),
+        };
+      default:
+        return { type: "wait", ms: optionalNumber(item.ms) ?? 0 };
+    }
+  });
+}
+
+/** One content block of a screen result: the map as text, plus the marked image. */
+export type ScreenContent =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
+
+/** The MCP result of a screen tool. */
+export type ScreenToolResult = { content: ScreenContent[]; isError?: boolean };
+
+/**
+ * The shared runner. `includeImage` is false for the JS SDK path: an inline image
+ * would bloat the IPC message for no benefit, because a snippet reads the map.
+ */
+export async function runScreenInspect(
+  args: Record<string, unknown>,
+  includeImage = true,
+): Promise<ScreenToolResult> {
+  const requestId = newRequestId();
+  const started = Date.now();
+  const result = await inspectScreenUI(captureOptionsFrom(args));
+  const map = toVisionMap(result);
+  const data = {
+    ...map,
+    elapsed_ms: result.elapsedMs,
+    image_included: Boolean(result.imageBase64) && includeImage,
+    ...(result.error ? { error: result.error } : {}),
+  };
+  if (!result.ok) {
+    const envelope = errorEnvelope(
+      "screen_inspect",
+      new Error(result.error ?? "the screen capture failed"),
+      { requestId, elapsedMs: Date.now() - started, data },
+    );
+    return { content: [{ type: "text", text: stringify(envelope) }], isError: true };
+  }
+  const envelope = buildEnvelope(
+    "screen_inspect",
+    { status: "completed", result: { kind: "screen_inspect", data } },
+    { requestId, elapsedMs: Date.now() - started },
+  );
+  const content: ScreenContent[] = [{ type: "text", text: stringify(envelope) }];
+  if (includeImage && result.imageBase64) {
+    content.push({
+      type: "image",
+      data: result.imageBase64,
+      mimeType: result.imageMimeType ?? "image/jpeg",
+    });
+  }
+  return { content };
+}
+
+const SCREEN_RULE = "ask.screen_act";
+
+/** What an approval covers (and what the human reads): the exact chain and target. */
+function screenSubject(args: Record<string, unknown>) {
+  const command = JSON.stringify({
+    actions: actionsFrom(args),
+    window_title: args.window_title ?? null,
+    monitor_index: args.monitor_index ?? null,
+  });
+  const binding = approvals.bindingHash({ command, shell: "screen", cwd: WORKSPACE, secret_env: [], rule: SCREEN_RULE });
+  return { command, binding };
+}
+
+function screenError(error: Error, requestId: string, started: number, data?: Record<string, unknown>): ScreenToolResult {
+  const envelope = errorEnvelope("screen_act", error, { requestId, elapsedMs: Date.now() - started, data });
+  return { content: [{ type: "text", text: stringify(envelope) }], isError: true };
+}
+
+/** Create a pending approval; wait for it when approval_wait_s asks to. */
+async function askScreenApproval(
+  args: Record<string, unknown>,
+  reason: string,
+  includeImage: boolean,
+  requestId: string,
+  started: number,
+  done: unknown[],
+): Promise<ScreenToolResult> {
+  const { command, binding } = screenSubject(args);
+  const subject = { tool: "screen_act", rule: SCREEN_RULE, reason };
+  const pending = requestApproval("screen", SESSION_ID, {
+    ...subject,
+    command,
+    shell: "screen",
+    cwd: WORKSPACE,
+    secretEnv: [],
+    binding,
+  });
+  const waitMs = parseApprovalWaitSeconds(args.approval_wait_s);
+  // Waiting and re-running is only safe when nothing has happened yet.
+  if (done.length === 0 && waitMs > 0 && (await awaitApprovalGrant(SESSION_ID, pending.approval_id, binding, waitMs))) {
+    return runScreenAct({ ...args, approval_id: pending.approval_id, approval_wait_s: 0 }, includeImage);
+  }
+  const partial = done.length > 0
+    ? ` ${done.length} earlier action(s) already ran: send only the remaining ones, which gets its own approval_id.`
+    : "";
+  return screenError(new Error(`[approval_required] ${reason} (rule: ${SCREEN_RULE})${partial}`), requestId, started, {
+    approval_required: true,
+    approval_id: pending.approval_id,
+    rule: SCREEN_RULE,
+    reason,
+    actions: done,
+    approval: buildApprovalPayload("screen", pending, subject, redactSecrets(command)),
+    expires_at: pending.expires_at,
+  });
+}
+
+/** The action chain runner; same shape as `runScreenInspect`. */
+export async function runScreenAct(
+  args: Record<string, unknown>,
+  includeImage = true,
+): Promise<ScreenToolResult> {
+  const requestId = newRequestId();
+  const started = Date.now();
+  const actions = actionsFrom(args);
+  let level = screenApprovalLevel(resolveSecurityProfile());
+  const approvalId = typeof args.approval_id === "string" ? args.approval_id.trim() : "";
+  if (approvalId && level !== "never") {
+    const verdict = redeemApproval("screen", SESSION_ID, approvalId, screenSubject(args).binding, "screen_act");
+    if (!verdict.ok) {
+      return screenError(
+        new Error(`[approval_invalid] Approval ${approvalId} ${verdict.reason}. Hint: ${verdict.hint}`),
+        requestId,
+        started,
+      );
+    }
+    level = "never";
+  }
+  const upfront = preflightReason(level, actions);
+  if (upfront) return askScreenApproval(args, upfront, includeImage, requestId, started, []);
+  let held = "";
+  const result = await interactWithUI({
+    guard: level === "risky"
+      ? (action, _index, foregroundTitle) => {
+          const risk = riskOfAction(action, foregroundTitle);
+          if (risk) {
+            held = risk + ".";
+            throw new Error(`[approval_required] ${held}`);
+          }
+        }
+      : undefined,
+    actions,
+    windowTitle: typeof args.window_title === "string" ? args.window_title : undefined,
+    monitorIndex: typeof args.monitor_index === "number" ? args.monitor_index : undefined,
+    verifyAfter: args.verify_after !== false,
+  });
+  // The guard fired mid-chain: ask for the part that has not run yet.
+  if (held) return askScreenApproval(args, held, includeImage, requestId, started, result.actions ?? []);
+  const map = toVisionMap(result);
+  const data = {
+    ...map,
+    actions: result.actions ?? [],
+    elapsed_ms: result.elapsedMs,
+    image_included: Boolean(result.imageBase64) && includeImage,
+    ...(result.error ? { error: result.error } : {}),
+  };
+  if (!result.ok) {
+    const envelope = errorEnvelope(
+      "screen_act",
+      new Error(result.error ?? "the action chain failed"),
+      { requestId, elapsedMs: Date.now() - started, data },
+    );
+    return { content: [{ type: "text", text: stringify(envelope) }], isError: true };
+  }
+  const envelope = buildEnvelope(
+    "screen_act",
+    { status: "completed", result: { kind: "screen_act", data } },
+    { requestId, elapsedMs: Date.now() - started },
+  );
+  const content: ScreenContent[] = [{ type: "text", text: stringify(envelope) }];
+  if (includeImage && result.imageBase64) {
+    content.push({
+      type: "image",
+      data: result.imageBase64,
+      mimeType: result.imageMimeType ?? "image/jpeg",
+    });
+  }
+  return { content };
+}
+
+/** The JS SDK path (minimal mode): the envelope text only, no inline image. */
+export async function runScreenInspectText(args: Record<string, unknown>): Promise<ToolResult> {
+  const result = await runScreenInspect(args, false);
+  return { content: result.content.filter((block) => block.type === "text") as { type: "text"; text: string }[] };
+}
+
+/** The JS SDK path (minimal mode): the envelope text only, no inline image. */
+export async function runScreenActText(args: Record<string, unknown>): Promise<ToolResult> {
+  const result = await runScreenAct(args, false);
+  return { content: result.content.filter((block) => block.type === "text") as { type: "text"; text: string }[] };
+}
+
+/** Registers `screen_inspect` and `screen_act`. */
+export function registerScreenTools(server: McpServer): void {
+  server.registerTool(
+    "screen_inspect",
+    {
+      ...config(
+        "Inspect the screen",
+        {
+          speed_profile: "medium; one screen capture plus accessibility or edge detection.",
+          batch_safe: false,
+        },
+        { readOnlyHint: true, openWorldHint: false },
+      ),
+      inputSchema: {
+        window_title: z
+          .string()
+          .max(200)
+          .optional()
+          .describe("Substring of the window title to capture; empty captures the whole monitor."),
+        monitor_index: z
+          .number()
+          .int()
+          .min(0)
+          .max(7)
+          .optional()
+          .describe("Which monitor to capture (default 0)."),
+        crop_box: z
+          .array(z.number().int().min(0))
+          .length(4)
+          .optional()
+          .describe("Region to keep, in global physical pixels: [x1, y1, x2, y2]."),
+        zoom_element_id: z
+          .number()
+          .int()
+          .min(1)
+          .max(10000)
+          .optional()
+          .describe("Zoom into an element id found by the previous capture."),
+        confidence_threshold: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe("Minimum detection score (default 0.30)."),
+        iou_threshold: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe("IoU above which overlapping boxes are merged (default 0.45)."),
+        max_elements: z
+          .number()
+          .int()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Cap on the number of returned elements (default 75)."),
+        skip_if_unchanged: flag01
+          .optional()
+          .describe("true skips the detection and the image when the screen did not change."),
+        max_output_width: z
+          .number()
+          .int()
+          .min(320)
+          .max(3840)
+          .optional()
+          .describe("Width of the returned JPEG (default 1280)."),
+        jpeg_quality: z
+          .number()
+          .int()
+          .min(30)
+          .max(95)
+          .optional()
+          .describe("JPEG quality (default 80)."),
+        reason: reason_,
+      },
+    },
+    (args) => runScreenInspect(args as Record<string, unknown>),
+  );
+
+  server.registerTool(
+    "screen_act",
+    {
+      ...config(
+        "Act on the screen",
+        {
+          speed_profile: "medium; one mouse or keyboard step per action, then an optional verify capture.",
+          batch_safe: false,
+        },
+        { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      ),
+      inputSchema: {
+        actions: z
+          .array(actionSchema)
+          .min(1)
+          .max(40)
+          .describe("The chain to run, in order (click, type, hotkey, scroll, wait)."),
+        window_title: z
+          .string()
+          .max(200)
+          .optional()
+          .describe("Which screen the verify capture looks at."),
+        monitor_index: z
+          .number()
+          .int()
+          .min(0)
+          .max(7)
+          .optional()
+          .describe("Which monitor the verify capture looks at (default 0)."),
+        verify_after: flag01
+          .optional()
+          .describe("true (default) captures again afterwards and reports the change."),
+        approval_id: z.string().max(100).optional().describe("Id of a granted approval, to retry."),
+        approval_wait_s: z.number().min(0).max(45).optional().describe("Seconds to wait for the grant."),
+        reason: reason_,
+      },
+    },
+    (args) => runScreenAct(args as Record<string, unknown>),
+  );
+}

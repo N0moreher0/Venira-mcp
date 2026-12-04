@@ -21,7 +21,7 @@ import * as approvals from "./approvals.js";
 import { activeDataDir } from "./workspace.js";
 import { VERSION } from "./version.js";
 
-export type ApprovalGateName = "shell" | "js";
+export type ApprovalGateName = "shell" | "js" | "screen";
 
 /** How long a pending approval stays valid. */
 export const APPROVAL_PENDING_TTL_MS = 5 * 60 * 1000;
@@ -166,6 +166,8 @@ export type RedeemResult =
 const MISMATCH_HINT: Record<ApprovalGateName, (tool: string) => string> = {
   shell: (tool) =>
     `This approval was granted for a different command, shell, cwd or secret_env. Call ${tool} again without approval_id to get a new approval_id for this exact command.`,
+  screen: (tool) =>
+    `This approval was granted for different actions or target. Call ${tool} again without approval_id to get a new approval_id for this exact chain.`,
   js: (tool) =>
     `This approval was granted for different code or argv. Call ${tool} again without approval_id to get a new approval_id for this exact snippet.`,
 };

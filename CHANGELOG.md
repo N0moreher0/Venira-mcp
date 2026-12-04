@@ -4,6 +4,11 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+### Added - screen tools
+
+- `screen_inspect` / `screen_act`: zero-dependency screen capture and control (`tools/screenshot.ts`).
+- `screen_act` approval follows the security profile (`lib/screen-policy.ts`), no new env variable. `npm run test:screen-policy`.
+
 ### Added - audit attribution (`parent_call_id`) + tool-mode benchmark (Phase 4/5)
 
 - `project_tool_audit` gained `parent_call_id` (additive migration in `lib/audit-store.ts`): every op an `execute_js` snippet runs records the snippet's envelope `request_id`, so `read_audit { parent_call_id }` returns that script's command tree. The id is propagated with `AsyncLocalStorage` (`lib/audit-context.ts`) around the bridge dispatch and sent in the corehost envelope - never guessed by the corehost.

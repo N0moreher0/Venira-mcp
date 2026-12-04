@@ -558,6 +558,10 @@ Set `VENIRA_SNAPSHOT_MIRROR_DIR` to an existing absolute folder and venira keeps
 
 **Threats this does NOT protect against**: a malicious prompt can still instruct the agent to run destructive commands. Use a container/VM for untrusted workspaces — see [`ISOLATION.md`](./ISOLATION.md) for Docker, WSL 2 and Windows Sandbox setups, including mounts, network controls and their limits.
 
+### Screen tools
+
+`screen_inspect` and `screen_act` follow `VENIRA_SECURITY_PROFILE`: `strict` approves every `screen_act` call, `balanced` asks only for risky hotkeys and typing into a terminal, `trusted`/`off` never ask. Details: `screenshot_tool.md`.
+
 ## 8. Envelopes & error codes
 
 Success:

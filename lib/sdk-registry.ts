@@ -196,6 +196,14 @@ export const SDK_HELP_GROUPS: readonly { topic: string; title: string; entries: 
     ],
   },
   {
+    topic: "screen",
+    title: "Screen vision + host control",
+    entries: [
+      { name: "screen_inspect", signature: 'raw("screen_inspect", { window_title?, monitor_index?, crop_box?, zoom_element_id?, confidence_threshold?, iou_threshold?, max_elements?, skip_if_unchanged? })', doc: "Capture the screen and return numbered UI elements (id, click_at, box). The marked-up image comes with the MCP tool only." },
+      { name: "screen_act", signature: 'raw("screen_act", { actions: [{ type: \"click\", element_id? } | { type: \"type\", text } | { type: \"hotkey\", keys } | { type: \"scroll\", direction } | { type: \"wait\", ms }], verify_after? })', doc: "Run mouse and keyboard actions on the host screen, then report the change (diff_percent)." },
+    ],
+  },
+  {
     topic: "ops",
     title: "Server ops (health, caches, traces)",
     entries: [
@@ -241,8 +249,8 @@ export function sdkContractDts(): string {
   lines.push("}");
   lines.push("```");
   lines.push("");
-  lines.push('Advanced groups are NOT listed here - venira.help("ci" | "pr" | "secret" | "audit" | "ops") returns their');
-  lines.push("signatures as a string; they run through venira.raw(op, args) under the same policy + audit.");
+  lines.push('Advanced groups are NOT listed here - venira.help("ci" | "pr" | "secret" | "audit" | "screen" | "ops") returns their');
+  lines.push("signatures as a string; they run via venira.raw(op, args), same policy + audit.");
   lines.push("");
   lines.push(SDK_EXAMPLE);
   return lines.join("\n");

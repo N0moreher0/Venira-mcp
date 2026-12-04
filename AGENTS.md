@@ -412,3 +412,6 @@ Merge with `pr_merge` only when the user asked and `ci_status` is green. Ask or 
   context tokens. Numbers live in `benchmarks.md` §7 and `BENCHMARK-2026-11-24.*`; do not quote
   those as tokenizer output.
 
+## Screen tools
+
+`screen_inspect` / `screen_act`: engine in `tools/screenshot.ts` (no npm packages), registration and approval flow in `tools/project-register-screen.ts`, policy in `lib/screen-policy.ts` (derived from `VENIRA_SECURITY_PROFILE`; do not add a screen env var). See `screenshot_tool.md`.

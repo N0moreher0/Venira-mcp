@@ -44,6 +44,11 @@ import { registerShellTools } from "./project-register-shell.js";
 import { registerOpsTools } from "./project-register-ops.js";
 import { registerCodeIntelTools } from "./project-register-codeintel.js";
 import { registerWorkflowTools } from "./project-register-workflow.js";
+import {
+  registerScreenTools,
+  runScreenActText,
+  runScreenInspectText,
+} from "./project-register-screen.js";
 import { SESSION_ID } from "../lib/session.js";
 
 const PERMISSION_MODE = process.env.VENIRA_PERMISSION_MODE ?? "allow_all";
@@ -277,6 +282,10 @@ export function registerProjectTools(server: McpServer): void {
         return runShell(args as Args, server, shellDeps);
       case "memory":
         return runMemory(args as Args);
+      case "screen_inspect":
+        return runScreenInspectText(args as Args);
+      case "screen_act":
+        return runScreenActText(args as Args);
       case "create":
         return runCreate(args as Args);
       case "outline_symbol":
@@ -318,4 +327,7 @@ export function registerProjectTools(server: McpServer): void {
 
   registerGitTools(server, { runOne });
   registerVcsTools(server, { runOne, runSecret });
+
+  // Screen vision + host control (tools/screenshot.ts).
+  registerScreenTools(server);
 }

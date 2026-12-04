@@ -1,0 +1,2308 @@
+/**
+ * screenshot.ts - zero-dependency UI vision and set-of-mark engine for the Venira MCP server.
+ *
+ * One file, seven blocks, no side files, NO npm packages: only node:* built-ins plus the
+ * tools every desktop already has.
+ *
+ *   capture  : Windows  a resident PowerShell worker (.NET GDI + UI Automation + SendInput)
+ *              macOS    screencapture + osascript (JXA / System Events)
+ *              Linux    grim / maim / scrot / import / gnome-screenshot + xdotool / ydotool
+ *   imaging  : PNG decode/encode (zlib), box/bilinear scaling, a baseline JPEG encoder,
+ *              a 5x7 digit font for the set-of-mark labels - all written here in plain TypeScript
+ *   detect   : tier 1 the OS accessibility tree (Windows UI Automation: exact, named controls)
+ *              tier 2 a pure-JS edge / connected-component detector for canvas, games, GPU UIs
+ *   hands    : mouse + keyboard through the same backend, with a user-interrupt failsafe
+ *
+ * Coordinates: every box and centre this file returns is in GLOBAL PHYSICAL pixels (the pixel
+ * space of the captured image). The Windows worker is per-monitor DPI aware, so it drives the
+ * mouse in the same physical pixels; macOS converts points <-> pixels with the Retina factor.
+ *
+ * Security (what may run, approvals, hotkey / terminal guards) lives in lib/screen-policy.ts and
+ * tools/project-register-screen.ts; this file only exposes an optional per-action guard hook.
+ */
+
+import { execFile, spawn } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import zlib from "node:zlib";
+
+// ---------------------------------------------------------------------------
+// Block 1 - types and the module-scope session cache
+// ---------------------------------------------------------------------------
+
+/** Which detector produced the elements. "none" = image only. */
+export type DetectorName = "a11y" | "edges" | "none";
+
+/** How to grab the screen. Every field has a default; windowTitle picks the target. */
+export type CaptureOptions = {
+  /** Substring of the window title (case-insensitive). Empty = the whole monitor. */
+  windowTitle?: string;
+  /** Which monitor to capture (default 0 = the primary one). */
+  monitorIndex?: number;
+  /** Region to keep, in GLOBAL physical pixels: [x1, y1, x2, y2]. */
+  cropBox?: [number, number, number, number];
+  /** Zoom into the element found by this id in the previous capture (padding ~150px). */
+  zoomElementId?: number;
+  /** Minimum detection score for the edge detector (default 0.30). */
+  confidenceThreshold?: number;
+  /** IoU above which overlapping boxes are merged (default 0.45). */
+  iouThreshold?: number;
+  /** Hard cap on returned elements (default 75) - the token guard. */
+  maxElements?: number;
+  /** true = skip detection and the image when the screen did not change (default false). */
+  skipIfUnchanged?: boolean;
+  /** Width of the returned JPEG (default 1280). */
+  maxOutputWidth?: number;
+  /** JPEG quality (default 80). */
+  jpegQuality?: number;
+  /** auto (default) = accessibility tree first, edge detector as the fallback; none = image only. */
+  detector?: "auto" | DetectorName;
+  /** Draw a coordinate grid every N global physical pixels (0 / undefined = off). */
+  gridStep?: number;
+};
+
+/** One step of an interaction chain. */
+export type ActionCommand =
+  | { type: "click" | "double_click" | "right_click"; elementId?: number; x?: number; y?: number }
+  | { type: "type"; text: string; elementId?: number; clearBefore?: boolean }
+  | { type: "hotkey"; keys: string[] }
+  | { type: "scroll"; direction: "up" | "down" | "left" | "right"; amount?: number }
+  | { type: "wait"; ms: number };
+
+/**
+ * Per-action hook run right before the action executes (never for waits). It may throw to refuse
+ * the action; foregroundTitle is the focused window's title when the backend can tell.
+ */
+export type ActionGuard = (action: ActionCommand, index: number, foregroundTitle: string) => void;
+
+/** A chain of actions to run against the host screen. */
+export type InteractOptions = {
+  /** The chain, executed in order. */
+  actions: ActionCommand[];
+  /** Which screen the chain targets (focus + the verify step). */
+  windowTitle?: string;
+  /** Which monitor to verify against (default 0). */
+  monitorIndex?: number;
+  /** true (default) = capture again afterwards and report the change. */
+  verifyAfter?: boolean;
+  /** Security hook; see ActionGuard. */
+  guard?: ActionGuard;
+};
+
+/** One detected UI element, in GLOBAL physical pixels. */
+export type UIElement = {
+  /** 1-based id, stable within one capture, in reading order. */
+  id: number;
+  /** [x1, y1, x2, y2] in global physical pixels. */
+  box: [number, number, number, number];
+  /** [cx, cy] in global physical pixels - the point to click. */
+  center: [number, number];
+  /** Detection score (0-1); accessibility elements are 1. */
+  score: number;
+  /** Accessible name of the control (accessibility detector only). */
+  label?: string;
+  /** Control role such as Button or Edit (accessibility detector only). */
+  role?: string;
+  /** Which detector found it. */
+  source: DetectorName;
+};
+
+/** One executed action, for the report. */
+export type ActionReport = { type: string; detail: string };
+
+/** What a capture or an interaction returned. */
+export type VisionScanResult = {
+  /** false when the capture or the detection failed; error says why. */
+  ok: boolean;
+  /** What was captured. */
+  source: "monitor" | "window";
+  /** The matched window title (window captures only). */
+  title?: string;
+  /** Size of the captured region in physical pixels. */
+  width: number;
+  height: number;
+  /** Origin of the captured region in global physical pixels. */
+  offsetX: number;
+  offsetY: number;
+  /** The monitor scale factor (1 = 100%, 1.25 = 125%, 2 = Retina). */
+  scaleFactor: number;
+  /** How much the screen changed since the previous capture (0-100). */
+  diffPercent: number;
+  /** true when the screen was identical to the previous capture. */
+  unchanged: boolean;
+  /** The detected elements, numbered. */
+  elements: UIElement[];
+  /** The marked-up screenshot, base64 JPEG (absent when unchanged or on failure). */
+  imageBase64?: string;
+  /** MIME type of imageBase64 (image/jpeg, or image/png if the JPEG encoder failed). */
+  imageMimeType?: string;
+  /** Pixel size of the returned image (it may be scaled; elements stay in global physical pixels). */
+  imageWidth?: number;
+  imageHeight?: number;
+  /** The detector that produced elements. */
+  detector: DetectorName;
+  /** The capture/input backend that ran. */
+  backend: string;
+  /** Wall-clock duration of the call. */
+  elapsedMs: number;
+  /** What the action chain actually did (interaction calls only). */
+  actions?: ActionReport[];
+  /** Non-fatal notes (a11y fell back, etc). */
+  warnings?: string[];
+  /** Why the call failed (empty on success). */
+  error?: string;
+};
+
+/** The session cache: last thumbnail (visual diff), last element map (zoom/click by id), last scale. */
+const sessionState: {
+  lastGray: Uint8Array | null;
+  lastElements: Map<number, UIElement>;
+  lastScaleFactor: number;
+} = {
+  lastGray: null,
+  lastElements: new Map<number, UIElement>(),
+  lastScaleFactor: 1,
+};
+
+// ---------------------------------------------------------------------------
+// Block 2 - raster toolbox: scaling, cropping, thumbnails, drawing, digit font
+// ---------------------------------------------------------------------------
+
+/** RGBA, 8 bits per channel, row-major. */
+export type Raster = { width: number; height: number; data: Uint8Array };
+
+export function newRaster(width: number, height: number): Raster {
+  return { width, height, data: new Uint8Array(width * height * 4) };
+}
+
+function clampInt(value: number, low: number, high: number): number {
+  return value < low ? low : value > high ? high : value;
+}
+
+/** Cut a w x h region whose top-left is (x, y); the caller clamps to the bounds. */
+export function cropRaster(src: Raster, x: number, y: number, w: number, h: number): Raster {
+  const out = newRaster(w, h);
+  for (let row = 0; row < h; row++) {
+    const from = ((y + row) * src.width + x) * 4;
+    out.data.set(src.data.subarray(from, from + w * 4), row * w * 4);
+  }
+  return out;
+}
+
+function boxScale(src: Raster, ow: number, oh: number): Raster {
+  const out = newRaster(ow, oh);
+  const sw = src.width;
+  const sh = src.height;
+  const s = src.data;
+  const d = out.data;
+  const xs = new Int32Array(ow + 1);
+  for (let ox = 0; ox <= ow; ox++) xs[ox] = Math.min(sw, Math.floor((ox * sw) / ow));
+  for (let oy = 0; oy < oh; oy++) {
+    const y0 = Math.floor((oy * sh) / oh);
+    const y1 = Math.max(y0 + 1, Math.min(sh, Math.floor(((oy + 1) * sh) / oh)));
+    for (let ox = 0; ox < ow; ox++) {
+      const x0 = xs[ox];
+      const x1 = Math.max(x0 + 1, xs[ox + 1]);
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let n = 0;
+      for (let y = y0; y < y1; y++) {
+        let p = (y * sw + x0) * 4;
+        for (let x = x0; x < x1; x++, p += 4) {
+          r += s[p];
+          g += s[p + 1];
+          b += s[p + 2];
+          n++;
+        }
+      }
+      const o = (oy * ow + ox) * 4;
+      d[o] = (r / n) | 0;
+      d[o + 1] = (g / n) | 0;
+      d[o + 2] = (b / n) | 0;
+      d[o + 3] = 255;
+    }
+  }
+  return out;
+}
+
+function bilinearScale(src: Raster, ow: number, oh: number): Raster {
+  const out = newRaster(ow, oh);
+  const sw = src.width;
+  const sh = src.height;
+  const s = src.data;
+  const d = out.data;
+  for (let oy = 0; oy < oh; oy++) {
+    const fy = Math.max(0, ((oy + 0.5) * sh) / oh - 0.5);
+    const y0 = Math.min(sh - 1, Math.floor(fy));
+    const y1 = Math.min(sh - 1, y0 + 1);
+    const wy = fy - y0;
+    for (let ox = 0; ox < ow; ox++) {
+      const fx = Math.max(0, ((ox + 0.5) * sw) / ow - 0.5);
+      const x0 = Math.min(sw - 1, Math.floor(fx));
+      const x1 = Math.min(sw - 1, x0 + 1);
+      const wx = fx - x0;
+      const o = (oy * ow + ox) * 4;
+      for (let c = 0; c < 3; c++) {
+        const a = s[(y0 * sw + x0) * 4 + c] * (1 - wx) + s[(y0 * sw + x1) * 4 + c] * wx;
+        const b = s[(y1 * sw + x0) * 4 + c] * (1 - wx) + s[(y1 * sw + x1) * 4 + c] * wx;
+        d[o + c] = (a * (1 - wy) + b * wy + 0.5) | 0;
+      }
+      d[o + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/** Resize: area-average when shrinking, bilinear when enlarging. */
+export function scaleRaster(src: Raster, ow: number, oh: number): Raster {
+  const w = Math.max(1, Math.round(ow));
+  const h = Math.max(1, Math.round(oh));
+  if (w === src.width && h === src.height) return src;
+  if (w <= src.width && h <= src.height) return boxScale(src, w, h);
+  return bilinearScale(src, w, h);
+}
+
+const THUMB = 64;
+
+/** 64x64 grayscale thumbnail used by the visual diff. */
+export function grayThumb(src: Raster): Uint8Array {
+  const out = new Uint8Array(THUMB * THUMB);
+  const cw = src.width / THUMB;
+  const ch = src.height / THUMB;
+  const stepX = Math.max(1, Math.floor(cw / 6));
+  const stepY = Math.max(1, Math.floor(ch / 6));
+  const s = src.data;
+  for (let ty = 0; ty < THUMB; ty++) {
+    const y0 = Math.floor(ty * ch);
+    const y1 = Math.max(y0 + 1, Math.min(src.height, Math.floor((ty + 1) * ch)));
+    for (let tx = 0; tx < THUMB; tx++) {
+      const x0 = Math.floor(tx * cw);
+      const x1 = Math.max(x0 + 1, Math.min(src.width, Math.floor((tx + 1) * cw)));
+      let sum = 0;
+      let n = 0;
+      for (let y = y0; y < y1; y += stepY) {
+        for (let x = x0; x < x1; x += stepX) {
+          const p = (y * src.width + x) * 4;
+          sum += (s[p] * 77 + s[p + 1] * 150 + s[p + 2] * 29) >> 8;
+          n++;
+        }
+      }
+      out[ty * THUMB + tx] = n > 0 ? (sum / n) | 0 : 0;
+    }
+  }
+  return out;
+}
+
+/** Percent (0-100) of the 64x64 cells whose brightness changed noticeably. */
+export function thumbDiffPercent(a: Uint8Array, b: Uint8Array): number {
+  let changed = 0;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 6) changed++;
+  return (changed * 100) / a.length;
+}
+
+type Rgb = [number, number, number];
+
+function blendPixel(r: Raster, x: number, y: number, color: Rgb, alpha: number): void {
+  if (x < 0 || y < 0 || x >= r.width || y >= r.height) return;
+  const p = (y * r.width + x) * 4;
+  const d = r.data;
+  d[p] = (d[p] * (1 - alpha) + color[0] * alpha) | 0;
+  d[p + 1] = (d[p + 1] * (1 - alpha) + color[1] * alpha) | 0;
+  d[p + 2] = (d[p + 2] * (1 - alpha) + color[2] * alpha) | 0;
+}
+
+function fillRect(r: Raster, x1: number, y1: number, x2: number, y2: number, color: Rgb): void {
+  const xa = clampInt(Math.round(x1), 0, r.width);
+  const xb = clampInt(Math.round(x2), 0, r.width);
+  const ya = clampInt(Math.round(y1), 0, r.height);
+  const yb = clampInt(Math.round(y2), 0, r.height);
+  for (let y = ya; y < yb; y++) {
+    for (let x = xa; x < xb; x++) {
+      const p = (y * r.width + x) * 4;
+      r.data[p] = color[0];
+      r.data[p + 1] = color[1];
+      r.data[p + 2] = color[2];
+    }
+  }
+}
+
+function strokeRect(r: Raster, x1: number, y1: number, x2: number, y2: number, color: Rgb, thick: number): void {
+  fillRect(r, x1, y1, x2, y1 + thick, color);
+  fillRect(r, x1, y2 - thick, x2, y2, color);
+  fillRect(r, x1, y1, x1 + thick, y2, color);
+  fillRect(r, x2 - thick, y1, x2, y2, color);
+}
+
+const DIGIT_FONT: Record<string, string[]> = {
+  "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
+  "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+  "2": ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
+  "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
+  "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+  "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
+  "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
+  "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+  "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+  "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+};
+
+/** Pixel size of a digit string at the given scale (5x7 glyphs, 1px gap, 1px padding). */
+function textSize(text: string, scale: number): { w: number; h: number } {
+  return { w: text.length * 6 * scale + scale, h: 7 * scale + 2 * scale };
+}
+
+function drawDigits(r: Raster, text: string, x: number, y: number, scale: number, fg: Rgb, bg: Rgb | null): void {
+  const size = textSize(text, scale);
+  if (bg) fillRect(r, x, y, x + size.w, y + size.h, bg);
+  let cx = x + scale;
+  for (const ch of text) {
+    const glyph = DIGIT_FONT[ch];
+    if (glyph) {
+      for (let gy = 0; gy < 7; gy++) {
+        for (let gx = 0; gx < 5; gx++) {
+          if (glyph[gy][gx] === "1") fillRect(r, cx + gx * scale, y + scale + gy * scale, cx + (gx + 1) * scale, y + scale + (gy + 1) * scale, fg);
+        }
+      }
+    }
+    cx += 6 * scale;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Block 3 - codecs: PNG decode/encode (zlib) and a baseline JPEG encoder
+// ---------------------------------------------------------------------------
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** Decode a non-interlaced 8/16-bit PNG (gray, gray+alpha, RGB, RGBA, 8-bit palette) to RGBA. */
+export function pngDecode(buf: Buffer): Raster {
+  if (buf.length < 33 || buf.readUInt32BE(0) !== 0x89504e47) throw new Error("[screenshot] the capture is not a PNG image.");
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let depth = 0;
+  let ctype = 0;
+  let interlace = 0;
+  let palette: Buffer | null = null;
+  const idat: Buffer[] = [];
+  while (pos + 8 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString("latin1", pos + 4, pos + 8);
+    const data = buf.subarray(pos + 8, pos + 8 + len);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      depth = data[8];
+      ctype = data[9];
+      interlace = data[12];
+    } else if (type === "PLTE") palette = data;
+    else if (type === "IDAT") idat.push(data);
+    else if (type === "IEND") break;
+    pos += 12 + len;
+  }
+  const channels = ctype === 0 ? 1 : ctype === 2 ? 3 : ctype === 3 ? 1 : ctype === 4 ? 2 : ctype === 6 ? 4 : 0;
+  if (!width || !height || !channels || (depth !== 8 && depth !== 16) || interlace !== 0 || (ctype === 3 && depth !== 8)) {
+    throw new Error("[screenshot] unsupported PNG variant (color type " + ctype + ", depth " + depth + ", interlace " + interlace + ").");
+  }
+  const bpp = channels * (depth / 8);
+  const stride = width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  if (raw.length < (stride + 1) * height) throw new Error("[screenshot] truncated PNG data.");
+  const cur = new Uint8Array(stride * height);
+  for (let y = 0; y < height; y++) {
+    const ft = raw[y * (stride + 1)];
+    const src = y * (stride + 1) + 1;
+    const base = y * stride;
+    for (let i = 0; i < stride; i++) {
+      const x = raw[src + i];
+      const a = i >= bpp ? cur[base + i - bpp] : 0;
+      const b = y > 0 ? cur[base - stride + i] : 0;
+      const c = y > 0 && i >= bpp ? cur[base - stride + i - bpp] : 0;
+      let v: number;
+      switch (ft) {
+        case 0:
+          v = x;
+          break;
+        case 1:
+          v = x + a;
+          break;
+        case 2:
+          v = x + b;
+          break;
+        case 3:
+          v = x + ((a + b) >> 1);
+          break;
+        case 4: {
+          const p = a + b - c;
+          const pa = Math.abs(p - a);
+          const pb = Math.abs(p - b);
+          const pc = Math.abs(p - c);
+          v = x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+          break;
+        }
+        default:
+          throw new Error("[screenshot] bad PNG filter " + ft + ".");
+      }
+      cur[base + i] = v & 255;
+    }
+  }
+  const out = newRaster(width, height);
+  const d = out.data;
+  const step = depth / 8;
+  for (let i = 0, n = width * height; i < n; i++) {
+    const p = i * bpp;
+    const o = i * 4;
+    if (ctype === 6) {
+      d[o] = cur[p];
+      d[o + 1] = cur[p + step];
+      d[o + 2] = cur[p + 2 * step];
+    } else if (ctype === 2) {
+      d[o] = cur[p];
+      d[o + 1] = cur[p + step];
+      d[o + 2] = cur[p + 2 * step];
+    } else if (ctype === 0 || ctype === 4) {
+      d[o] = d[o + 1] = d[o + 2] = cur[p];
+    } else {
+      const idx = cur[p] * 3;
+      d[o] = palette ? palette[idx] : 0;
+      d[o + 1] = palette ? palette[idx + 1] : 0;
+      d[o + 2] = palette ? palette[idx + 2] : 0;
+    }
+    d[o + 3] = 255;
+  }
+  return out;
+}
+
+function pngChunk(type: string, data: Uint8Array): Buffer {
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  out.write(type, 4, "latin1");
+  out.set(data, 8);
+  out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+  return out;
+}
+
+/** Encode RGBA as an opaque 8-bit RGB PNG (the fallback when the JPEG encoder fails). */
+export function pngEncode(src: Raster): Buffer {
+  const { width, height } = src;
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  let o = 0;
+  for (let y = 0; y < height; y++) {
+    raw[o++] = 0;
+    let p = y * width * 4;
+    for (let x = 0; x < width; x++, p += 4) {
+      raw[o++] = src.data[p];
+      raw[o++] = src.data[p + 1];
+      raw[o++] = src.data[p + 2];
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", zlib.deflateSync(raw, { level: 3 })),
+    pngChunk("IEND", new Uint8Array(0)),
+  ]);
+}
+
+const ZIGZAG = [
+  0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50,
+  43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+
+const BASE_QY = [
+  16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56,
+  68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+];
+
+const BASE_QC = (() => {
+  const q = new Array<number>(64).fill(99);
+  const head = [
+    [17, 18, 24, 47],
+    [18, 21, 26, 66],
+    [24, 26, 56, 99],
+    [47, 66, 99, 99],
+  ];
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) q[y * 8 + x] = head[y][x];
+  return q;
+})();
+
+/** Orthonormal 8-point DCT-II matrix: M[u*8 + x]. */
+const DCT_M = (() => {
+  const m = new Float64Array(64);
+  for (let u = 0; u < 8; u++) {
+    for (let x = 0; x < 8; x++) m[u * 8 + x] = (u === 0 ? Math.sqrt(1 / 8) : 0.5) * Math.cos(((2 * x + 1) * u * Math.PI) / 16);
+  }
+  return m;
+})();
+
+function fdct8(block: Float64Array, tmp: Float64Array): void {
+  for (let y = 0; y < 8; y++) {
+    for (let u = 0; u < 8; u++) {
+      let s = 0;
+      for (let x = 0; x < 8; x++) s += DCT_M[u * 8 + x] * block[y * 8 + x];
+      tmp[y * 8 + u] = s;
+    }
+  }
+  for (let u = 0; u < 8; u++) {
+    for (let v = 0; v < 8; v++) {
+      let s = 0;
+      for (let y = 0; y < 8; y++) s += DCT_M[v * 8 + y] * tmp[y * 8 + u];
+      block[v * 8 + u] = s;
+    }
+  }
+}
+
+function category(value: number): number {
+  let v = Math.abs(value);
+  let n = 0;
+  while (v) {
+    n++;
+    v >>= 1;
+  }
+  return n;
+}
+
+type HuffmanTable = { bits: number[]; vals: number[]; code: Int32Array; size: Uint8Array };
+
+/** Optimal length-limited (16) Huffman table, JPEG Annex K.2 (index 256 is the reserved symbol). */
+function buildHuffman(freqIn: number[]): HuffmanTable {
+  const freq = new Array<number>(257).fill(0);
+  for (let i = 0; i < 256; i++) freq[i] = freqIn[i] ?? 0;
+  freq[256] = 1;
+  const codesize = new Array<number>(257).fill(0);
+  const others = new Array<number>(257).fill(-1);
+  for (;;) {
+    let c1 = -1;
+    let v = 1e18;
+    for (let i = 0; i <= 256; i++) {
+      if (freq[i] && freq[i] <= v) {
+        v = freq[i];
+        c1 = i;
+      }
+    }
+    let c2 = -1;
+    v = 1e18;
+    for (let i = 0; i <= 256; i++) {
+      if (freq[i] && freq[i] <= v && i !== c1) {
+        v = freq[i];
+        c2 = i;
+      }
+    }
+    if (c2 < 0) break;
+    freq[c1] += freq[c2];
+    freq[c2] = 0;
+    codesize[c1]++;
+    while (others[c1] >= 0) {
+      c1 = others[c1];
+      codesize[c1]++;
+    }
+    others[c1] = c2;
+    codesize[c2]++;
+    while (others[c2] >= 0) {
+      c2 = others[c2];
+      codesize[c2]++;
+    }
+  }
+  const counts = new Array<number>(33).fill(0);
+  for (let i = 0; i <= 256; i++) if (codesize[i]) counts[Math.min(32, codesize[i])]++;
+  for (let i = 32; i > 16; i--) {
+    while (counts[i] > 0) {
+      let j = i - 2;
+      while (counts[j] === 0) j--;
+      counts[i] -= 2;
+      counts[i - 1]++;
+      counts[j + 1] += 2;
+      counts[j]--;
+    }
+  }
+  let top = 16;
+  while (top > 0 && counts[top] === 0) top--;
+  counts[top]--;
+  const bits = counts.slice(1, 17);
+  const symbols: number[] = [];
+  for (let len = 1; len <= 32; len++) {
+    for (let s = 0; s < 256; s++) if (codesize[s] === len) symbols.push(s);
+  }
+  const code = new Int32Array(256).fill(-1);
+  const size = new Uint8Array(256);
+  let next = 0;
+  let k = 0;
+  for (let len = 1; len <= 16; len++) {
+    for (let n = 0; n < bits[len - 1]; n++) {
+      const sym = symbols[k++];
+      code[sym] = next++;
+      size[sym] = len;
+    }
+    next <<= 1;
+  }
+  return { bits, vals: symbols.slice(0, k), code, size };
+}
+
+/** Baseline JPEG, 4:4:4, per-image optimal Huffman tables. quality 1-100. */
+export function encodeJpeg(src: Raster, quality = 80): Buffer {
+  const w = src.width;
+  const h = src.height;
+  const q = clampInt(Math.round(quality), 1, 100);
+  const qscale = q < 50 ? 5000 / q : 200 - q * 2;
+  const qY = new Int32Array(64);
+  const qC = new Int32Array(64);
+  for (let i = 0; i < 64; i++) {
+    qY[i] = clampInt(Math.floor((BASE_QY[i] * qscale + 50) / 100), 1, 255);
+    qC[i] = clampInt(Math.floor((BASE_QC[i] * qscale + 50) / 100), 1, 255);
+  }
+  const mw = Math.ceil(w / 8);
+  const mh = Math.ceil(h / 8);
+  const coefs = new Int16Array(mw * mh * 3 * 64);
+  const blocks = [new Float64Array(64), new Float64Array(64), new Float64Array(64)];
+  const tmp = new Float64Array(64);
+  const s = src.data;
+  for (let by = 0; by < mh; by++) {
+    for (let bx = 0; bx < mw; bx++) {
+      for (let y = 0; y < 8; y++) {
+        const sy = Math.min(h - 1, by * 8 + y);
+        for (let x = 0; x < 8; x++) {
+          const sx = Math.min(w - 1, bx * 8 + x);
+          const p = (sy * w + sx) * 4;
+          const r = s[p];
+          const g = s[p + 1];
+          const b = s[p + 2];
+          const i = y * 8 + x;
+          blocks[0][i] = 0.299 * r + 0.587 * g + 0.114 * b - 128;
+          blocks[1][i] = -0.168736 * r - 0.331264 * g + 0.5 * b;
+          blocks[2][i] = 0.5 * r - 0.418688 * g - 0.081312 * b;
+        }
+      }
+      const base = (by * mw + bx) * 192;
+      for (let c = 0; c < 3; c++) {
+        fdct8(blocks[c], tmp);
+        const qt = c === 0 ? qY : qC;
+        const o = base + c * 64;
+        for (let k = 0; k < 64; k++) {
+          const nat = ZIGZAG[k];
+          coefs[o + k] = Math.round(blocks[c][nat] / qt[nat]);
+        }
+      }
+    }
+  }
+  const dcFreq = [new Array<number>(256).fill(0), new Array<number>(256).fill(0)];
+  const acFreq = [new Array<number>(256).fill(0), new Array<number>(256).fill(0)];
+  const pred = [0, 0, 0];
+  const nBlocks = mw * mh;
+  for (let m = 0; m < nBlocks; m++) {
+    for (let c = 0; c < 3; c++) {
+      const t = c === 0 ? 0 : 1;
+      const o = m * 192 + c * 64;
+      const diff = coefs[o] - pred[c];
+      pred[c] = coefs[o];
+      dcFreq[t][category(diff)]++;
+      let run = 0;
+      for (let k = 1; k < 64; k++) {
+        const v = coefs[o + k];
+        if (v === 0) {
+          run++;
+          continue;
+        }
+        while (run > 15) {
+          acFreq[t][0xf0]++;
+          run -= 16;
+        }
+        acFreq[t][(run << 4) | category(v)]++;
+        run = 0;
+      }
+      if (run > 0) acFreq[t][0]++;
+    }
+  }
+  const dcT = [buildHuffman(dcFreq[0]), buildHuffman(dcFreq[1])];
+  const acT = [buildHuffman(acFreq[0]), buildHuffman(acFreq[1])];
+
+  let cap = Math.max(4096, w * h) + 2048;
+  let out = new Uint8Array(cap);
+  let len = 0;
+  const put = (b: number): void => {
+    if (len >= cap) {
+      cap *= 2;
+      const bigger = new Uint8Array(cap);
+      bigger.set(out);
+      out = bigger;
+    }
+    out[len++] = b;
+  };
+  const put16 = (v: number): void => {
+    put((v >> 8) & 255);
+    put(v & 255);
+  };
+  const marker = (m: number): void => {
+    put(0xff);
+    put(m);
+  };
+  marker(0xd8);
+  marker(0xe0);
+  put16(16);
+  for (const b of [0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]) put(b);
+  for (let t = 0; t < 2; t++) {
+    marker(0xdb);
+    put16(67);
+    put(t);
+    const qt = t === 0 ? qY : qC;
+    for (let k = 0; k < 64; k++) put(qt[ZIGZAG[k]]);
+  }
+  marker(0xc0);
+  put16(17);
+  put(8);
+  put16(h);
+  put16(w);
+  put(3);
+  put(1);
+  put(0x11);
+  put(0);
+  put(2);
+  put(0x11);
+  put(1);
+  put(3);
+  put(0x11);
+  put(1);
+  const writeTable = (cls: number, id: number, tbl: HuffmanTable): void => {
+    marker(0xc4);
+    put16(2 + 1 + 16 + tbl.vals.length);
+    put((cls << 4) | id);
+    for (const b of tbl.bits) put(b);
+    for (const v of tbl.vals) put(v);
+  };
+  writeTable(0, 0, dcT[0]);
+  writeTable(1, 0, acT[0]);
+  writeTable(0, 1, dcT[1]);
+  writeTable(1, 1, acT[1]);
+  marker(0xda);
+  put16(12);
+  put(3);
+  put(1);
+  put(0x00);
+  put(2);
+  put(0x11);
+  put(3);
+  put(0x11);
+  put(0);
+  put(63);
+  put(0);
+
+  let bitBuf = 0;
+  let bitCnt = 0;
+  const bits = (code: number, n: number): void => {
+    if (n === 0) return;
+    bitBuf = (bitBuf << n) | (code & ((1 << n) - 1));
+    bitCnt += n;
+    while (bitCnt >= 8) {
+      const byte = (bitBuf >> (bitCnt - 8)) & 255;
+      put(byte);
+      if (byte === 255) put(0);
+      bitCnt -= 8;
+    }
+    bitBuf &= (1 << bitCnt) - 1;
+  };
+  const emit = (tbl: HuffmanTable, sym: number): void => bits(tbl.code[sym], tbl.size[sym]);
+  pred[0] = pred[1] = pred[2] = 0;
+  for (let m = 0; m < nBlocks; m++) {
+    for (let c = 0; c < 3; c++) {
+      const t = c === 0 ? 0 : 1;
+      const o = m * 192 + c * 64;
+      const diff = coefs[o] - pred[c];
+      pred[c] = coefs[o];
+      const cat = category(diff);
+      emit(dcT[t], cat);
+      bits(diff < 0 ? diff - 1 : diff, cat);
+      let run = 0;
+      for (let k = 1; k < 64; k++) {
+        const v = coefs[o + k];
+        if (v === 0) {
+          run++;
+          continue;
+        }
+        while (run > 15) {
+          emit(acT[t], 0xf0);
+          run -= 16;
+        }
+        const vc = category(v);
+        emit(acT[t], (run << 4) | vc);
+        bits(v < 0 ? v - 1 : v, vc);
+        run = 0;
+      }
+      if (run > 0) emit(acT[t], 0);
+    }
+  }
+  if (bitCnt > 0) bits((1 << (8 - bitCnt)) - 1, 8 - bitCnt);
+  marker(0xd9);
+  return Buffer.from(out.buffer, 0, len);
+}
+
+// ---------------------------------------------------------------------------
+// Block 4 - detection: pure-JS edge detector, reading order, key names
+// ---------------------------------------------------------------------------
+
+/** A raw detection in the pixel space of the raster that was scanned. */
+export type Detection = {
+  box: [number, number, number, number];
+  score: number;
+  label?: string;
+  role?: string;
+  source: DetectorName;
+};
+
+function boxIou(a: [number, number, number, number], b: [number, number, number, number]): number {
+  const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+  const iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const inter = ix * iy;
+  if (inter <= 0) return 0;
+  const areaA = (a[2] - a[0]) * (a[3] - a[1]);
+  const areaB = (b[2] - b[0]) * (b[3] - b[1]);
+  return inter / (areaA + areaB - inter);
+}
+
+/** Greedy non-maximum suppression: highest score first, drop boxes overlapping a kept one. */
+export function suppressOverlaps(detections: Detection[], threshold: number): Detection[] {
+  const sorted = detections.slice().sort((a, b) => b.score - a.score);
+  const kept: Detection[] = [];
+  for (const candidate of sorted) {
+    if (kept.every((other) => boxIou(candidate.box, other.box) <= threshold)) kept.push(candidate);
+  }
+  return kept;
+}
+
+/**
+ * Tier-2 detector, no model: Sobel-ish edges -> close small gaps (letters merge into words,
+ * borders into buttons) -> connected components -> size/aspect/fill filters -> container
+ * suppression -> NMS. Works on any pixels (canvas, games, GPU UIs); less precise than the
+ * accessibility tree, so the caller prefers a11y when the backend has it.
+ */
+export function detectEdgeElements(
+  src: Raster,
+  options: { confidence?: number; iou?: number; max?: number } = {},
+): Detection[] {
+  const confidence = options.confidence ?? 0.3;
+  const iouLimit = options.iou ?? 0.45;
+  const maxOut = options.max ?? 75;
+  const work = Math.min(1, 800 / src.width);
+  const small = work < 1 ? scaleRaster(src, src.width * work, src.height * work) : src;
+  const w = small.width;
+  const h = small.height;
+  if (w < 16 || h < 16) return [];
+  const gray = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+    gray[i] = (small.data[p] * 77 + small.data[p + 1] * 150 + small.data[p + 2] * 29) >> 8;
+  }
+  const mask = new Uint8Array(w * h);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const mag = Math.abs(gray[i + 1] - gray[i - 1]) + Math.abs(gray[i + w] - gray[i - w]);
+      if (mag > 28) mask[i] = 1;
+    }
+  }
+  const gapH = 5;
+  const gapV = 2;
+  for (let y = 0; y < h; y++) {
+    let last = -1000;
+    for (let x = 0; x < w; x++) {
+      if (!mask[y * w + x]) continue;
+      if (x - last > 1 && x - last <= gapH + 1) for (let k = last + 1; k < x; k++) mask[y * w + k] = 1;
+      last = x;
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let last = -1000;
+    for (let y = 0; y < h; y++) {
+      if (!mask[y * w + x]) continue;
+      if (y - last > 1 && y - last <= gapV + 1) for (let k = last + 1; k < y; k++) mask[k * w + x] = 1;
+      last = y;
+    }
+  }
+  const seen = new Uint8Array(w * h);
+  const stack = new Int32Array(w * h);
+  const found: Detection[] = [];
+  const maxArea = w * h * 0.4;
+  for (let start = 0; start < mask.length; start++) {
+    if (!mask[start] || seen[start]) continue;
+    let sp = 0;
+    stack[sp++] = start;
+    seen[start] = 1;
+    let minX = w;
+    let maxX = 0;
+    let minY = h;
+    let maxY = 0;
+    let count = 0;
+    while (sp > 0) {
+      const i = stack[--sp];
+      const x = i % w;
+      const y = (i - x) / w;
+      count++;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (x > 0 && mask[i - 1] && !seen[i - 1]) {
+        seen[i - 1] = 1;
+        stack[sp++] = i - 1;
+      }
+      if (x < w - 1 && mask[i + 1] && !seen[i + 1]) {
+        seen[i + 1] = 1;
+        stack[sp++] = i + 1;
+      }
+      if (y > 0 && mask[i - w] && !seen[i - w]) {
+        seen[i - w] = 1;
+        stack[sp++] = i - w;
+      }
+      if (y < h - 1 && mask[i + w] && !seen[i + w]) {
+        seen[i + w] = 1;
+        stack[sp++] = i + w;
+      }
+    }
+    const bw = maxX - minX + 1;
+    const bh = maxY - minY + 1;
+    const area = bw * bh;
+    if (bw < 6 || bh < 6 || area > maxArea || (bw > w * 0.9 && bh > h * 0.9)) continue;
+    if (Math.max(bw, bh) / Math.min(bw, bh) > 25) continue;
+    const fill = count / area;
+    if (fill < 0.08) continue;
+    const score = Math.min(1, 0.25 + fill * 0.9);
+    if (score < confidence) continue;
+    found.push({
+      box: [
+        Math.max(0, Math.floor((minX - 1) / work)),
+        Math.max(0, Math.floor((minY - 1) / work)),
+        Math.min(src.width, Math.ceil((maxX + 2) / work)),
+        Math.min(src.height, Math.ceil((maxY + 2) / work)),
+      ],
+      score,
+      source: "edges",
+    });
+  }
+  const capped = found.sort((a, b) => b.score - a.score).slice(0, 600);
+  const bySize = capped.slice().sort((a, b) => area2(b.box) - area2(a.box));
+  const drop = new Set<Detection>();
+  for (const big of bySize) {
+    let inside = 0;
+    for (const other of capped) {
+      if (other === big || area2(other.box) >= area2(big.box) * 0.6) continue;
+      if (other.box[0] >= big.box[0] - 2 && other.box[1] >= big.box[1] - 2 && other.box[2] <= big.box[2] + 2 && other.box[3] <= big.box[3] + 2) inside++;
+      if (inside >= 2) break;
+    }
+    if (inside >= 2) drop.add(big);
+  }
+  const survivors = capped.filter((d) => !drop.has(d));
+  return suppressOverlaps(survivors, iouLimit).slice(0, maxOut);
+}
+
+function area2(box: [number, number, number, number]): number {
+  return (box[2] - box[0]) * (box[3] - box[1]);
+}
+
+/**
+ * Reading order (top to bottom, left to right in 16px bands), keep the best maxOut, then number
+ * the survivors from 1. Boxes are translated by (offsetX, offsetY) into global coordinates.
+ */
+export function numberElements(detections: Detection[], maxOut: number, offsetX: number, offsetY: number): UIElement[] {
+  const best = detections
+    .slice()
+    .sort((a, b) => b.score - a.score)
+    .slice(0, Math.max(1, maxOut));
+  best.sort((a, b) => {
+    const ba = Math.floor((a.box[1] + a.box[3]) / 2 / 16);
+    const bb = Math.floor((b.box[1] + b.box[3]) / 2 / 16);
+    return ba !== bb ? ba - bb : a.box[0] - b.box[0];
+  });
+  return best.map((d, index) => {
+    const box: [number, number, number, number] = [d.box[0] + offsetX, d.box[1] + offsetY, d.box[2] + offsetX, d.box[3] + offsetY];
+    return {
+      id: index + 1,
+      box,
+      center: [Math.round((box[0] + box[2]) / 2), Math.round((box[1] + box[3]) / 2)],
+      score: d.score,
+      source: d.source,
+      ...(d.label ? { label: d.label } : {}),
+      ...(d.role ? { role: d.role } : {}),
+    };
+  });
+}
+
+const KEY_ALIASES: Record<string, string> = {
+  control: "ctrl", leftcontrol: "ctrl", rightcontrol: "ctrl", lctrl: "ctrl", rctrl: "ctrl", leftctrl: "ctrl", rightctrl: "ctrl", lcontrol: "ctrl", rcontrol: "ctrl",
+  leftshift: "shift", rightshift: "shift", lshift: "shift", rshift: "shift",
+  option: "alt", opt: "alt", menu: "alt", leftalt: "alt", rightalt: "alt", lalt: "alt", ralt: "alt", altgr: "alt",
+  win: "meta", windows: "meta", super: "meta", cmd: "meta", command: "meta", lwin: "meta", rwin: "meta", leftwin: "meta", rightwin: "meta",
+  leftmeta: "meta", rightmeta: "meta", leftsuper: "meta", rightsuper: "meta", leftcommand: "meta", rightcommand: "meta", leftcmd: "meta", rightcmd: "meta",
+  esc: "escape", return: "enter", del: "delete", bksp: "backspace", ins: "insert",
+  pgup: "pageup", prior: "pageup", pgdn: "pagedown", pgdown: "pagedown", next: "pagedown",
+  spacebar: "space", leftarrow: "left", rightarrow: "right", uparrow: "up", downarrow: "down",
+  prtsc: "printscreen", prtscr: "printscreen", caps: "capslock",
+};
+
+/** One lower-case spelling per key so every backend and the policy agree (ctrl, meta, enter...). */
+export function canonicalKey(name: string): string {
+  const k = String(name).trim().toLowerCase().replace(/[\s_-]+/g, "");
+  return KEY_ALIASES[k] ?? k;
+}
+
+// ---------------------------------------------------------------------------
+// Block 5 - set-of-mark rendering
+// ---------------------------------------------------------------------------
+
+const MARK_COLORS: Rgb[] = [
+  [255, 59, 48],
+  [52, 199, 89],
+  [10, 132, 255],
+  [255, 149, 0],
+  [175, 82, 222],
+];
+
+/**
+ * Scale the region to outW, draw the optional coordinate grid and the numbered boxes, encode.
+ * localElements are in the region's own pixels; originX/Y are the region's GLOBAL origin (for the
+ * grid labels).
+ */
+export function renderMarked(
+  region: Raster,
+  localElements: UIElement[],
+  settings: { outW: number; quality: number; gridStep: number; originX: number; originY: number },
+): { data: Buffer; mime: string } {
+  const k = settings.outW / region.width;
+  const canvas = scaleRaster(region, settings.outW, Math.round(region.height * k));
+  const copy = canvas === region ? { width: canvas.width, height: canvas.height, data: canvas.data.slice() } : canvas;
+  const step = settings.gridStep;
+  if (step >= 8) {
+    const every = Math.max(1, Math.ceil(44 / (step * k)));
+    const grid: Rgb = [255, 0, 255];
+    let n = 0;
+    for (let gx = Math.ceil(settings.originX / step) * step; (gx - settings.originX) * k < copy.width; gx += step, n++) {
+      const lx = Math.round((gx - settings.originX) * k);
+      for (let y = 0; y < copy.height; y++) blendPixel(copy, lx, y, grid, 0.3);
+      if (n % every === 0) drawDigits(copy, String(gx), lx + 2, 2, 1, [255, 255, 255], [0, 0, 0]);
+    }
+    n = 0;
+    for (let gy = Math.ceil(settings.originY / step) * step; (gy - settings.originY) * k < copy.height; gy += step, n++) {
+      const ly = Math.round((gy - settings.originY) * k);
+      for (let x = 0; x < copy.width; x++) blendPixel(copy, x, ly, grid, 0.3);
+      if (n % every === 0) drawDigits(copy, String(gy), 2, ly + 2, 1, [255, 255, 255], [0, 0, 0]);
+    }
+  }
+  for (const el of localElements) {
+    const color = MARK_COLORS[(el.id - 1) % MARK_COLORS.length];
+    const x1 = el.box[0] * k;
+    const y1 = el.box[1] * k;
+    const x2 = el.box[2] * k;
+    const y2 = el.box[3] * k;
+    strokeRect(copy, x1, y1, x2, y2, color, 2);
+    const text = String(el.id);
+    const size = textSize(text, 2);
+    const ly = y1 >= size.h ? y1 - size.h : y1;
+    drawDigits(copy, text, x1, ly, 2, [255, 255, 255], color);
+  }
+  try {
+    return { data: encodeJpeg(copy, settings.quality), mime: "image/jpeg" };
+  } catch {
+    return { data: pngEncode(copy), mime: "image/png" };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Block 6 - capture / input backends
+// ---------------------------------------------------------------------------
+
+/** What a backend captured; raster is RGBA in the target's own pixels. */
+type CaptureTarget = {
+  raster: Raster;
+  /** Global physical origin of the raster. */
+  offsetX: number;
+  offsetY: number;
+  scaleFactor: number;
+  source: "monitor" | "window";
+  title?: string;
+  /** Native window handle (Windows window captures) for the accessibility query. */
+  hwnd?: number;
+};
+
+type MouseKind = "click" | "double_click" | "right_click" | "move";
+
+interface ScreenBackend {
+  readonly name: string;
+  capture(o: { windowTitle?: string; monitorIndex: number }): Promise<CaptureTarget>;
+  /** Accessibility-tree controls in GLOBAL physical pixels (tier 1), when the OS offers them. */
+  a11y?(target: CaptureTarget, budgetMs: number, max: number): Promise<Detection[]>;
+  mouse(kind: MouseKind, x: number, y: number): Promise<void>;
+  typeText(text: string): Promise<void>;
+  /** keys are already canonical (see canonicalKey). */
+  hotkey(keys: string[]): Promise<void>;
+  scroll(direction: "up" | "down" | "left" | "right", amount: number): Promise<void>;
+  focus?(title: string): Promise<boolean>;
+  foreground?(): Promise<string>;
+  /** Failsafe: why the chain must stop (user moved the mouse / pressed Escape), or null. */
+  interrupted?(expected: [number, number] | null): Promise<string | null>;
+  dispose(): void;
+}
+
+const WIN_WORKER_SOURCE = "$ErrorActionPreference = 'Stop'\n$utf8 = New-Object System.Text.UTF8Encoding($false)\n[Console]::OutputEncoding = $utf8\n[Console]::InputEncoding = $utf8\n$csharp = @'\nusing System;\nusing System.Collections.Generic;\nusing System.Drawing;\nusing System.Drawing.Imaging;\nusing System.IO;\nusing System.Runtime.InteropServices;\nusing System.Text;\nusing System.Threading;\n\npublic static class W {\n  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }\n  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }\n  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }\n  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }\n  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }\n  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }\n  delegate bool EnumProc(IntPtr h, IntPtr l);\n\n  [DllImport(\"user32.dll\")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);\n  [DllImport(\"user32.dll\")] static extern bool SetProcessDPIAware();\n  [DllImport(\"user32.dll\")] static extern uint GetDpiForSystem();\n  [DllImport(\"user32.dll\")] static extern bool EnumWindows(EnumProc p, IntPtr l);\n  [DllImport(\"user32.dll\")] static extern bool IsWindowVisible(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool IsIconic(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool GetWindowRect(IntPtr h, out RECT r);\n  [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);\n  [DllImport(\"user32.dll\")] static extern IntPtr GetForegroundWindow();\n  [DllImport(\"user32.dll\")] static extern bool SetForegroundWindow(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool ShowWindow(IntPtr h, int c);\n  [DllImport(\"user32.dll\")] static extern bool SetCursorPos(int x, int y);\n  [DllImport(\"user32.dll\")] static extern bool GetCursorPos(out POINT p);\n  [DllImport(\"user32.dll\")] static extern short GetAsyncKeyState(int vk);\n  [DllImport(\"user32.dll\")] static extern uint SendInput(uint n, INPUT[] i, int size);\n  [DllImport(\"dwmapi.dll\")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);\n\n  static string needle;\n  static IntPtr found;\n  static string foundTitle;\n  static EnumProc cb = new EnumProc(Collect);\n\n  public static void Init() {\n    try {\n      if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();\n    } catch (Exception) {\n      try { SetProcessDPIAware(); } catch (Exception) { }\n    }\n  }\n\n  public static double Scale() {\n    try { return GetDpiForSystem() / 96.0; } catch (Exception) { return 1.0; }\n  }\n\n  static string TitleOf(IntPtr h) {\n    StringBuilder sb = new StringBuilder(512);\n    GetWindowText(h, sb, 512);\n    return sb.ToString();\n  }\n\n  static bool Usable(IntPtr h, string sub, out string title) {\n    title = null;\n    if (!IsWindowVisible(h) || IsIconic(h)) return false;\n    string t = TitleOf(h);\n    if (t.Length == 0) return false;\n    if (t.IndexOf(sub, StringComparison.OrdinalIgnoreCase) < 0) return false;\n    RECT r;\n    if (!GetWindowRect(h, out r) || r.Right - r.Left < 2 || r.Bottom - r.Top < 2) return false;\n    title = t;\n    return true;\n  }\n\n  static bool Collect(IntPtr h, IntPtr l) {\n    string t;\n    if (Usable(h, needle, out t)) { found = h; foundTitle = t; return false; }\n    return true;\n  }\n\n  public static string FindWindow(string sub, out IntPtr hwnd) {\n    needle = sub; found = IntPtr.Zero; foundTitle = null;\n    string t;\n    IntPtr fg = GetForegroundWindow();\n    if (fg != IntPtr.Zero && Usable(fg, sub, out t)) { hwnd = fg; return t; }\n    EnumWindows(cb, IntPtr.Zero);\n    hwnd = found;\n    return foundTitle;\n  }\n\n  public static bool FrameRect(IntPtr h, out int l, out int t, out int r, out int b) {\n    RECT rc = new RECT();\n    int hr = -1;\n    try { hr = DwmGetWindowAttribute(h, 9, out rc, Marshal.SizeOf(typeof(RECT))); } catch (Exception) { hr = -1; }\n    if (hr != 0) {\n      if (!GetWindowRect(h, out rc)) { l = 0; t = 0; r = 0; b = 0; return false; }\n    }\n    l = rc.Left; t = rc.Top; r = rc.Right; b = rc.Bottom;\n    return true;\n  }\n\n  public static long ForegroundHandle() { return GetForegroundWindow().ToInt64(); }\n\n  public static string ForegroundTitle() {\n    IntPtr h = GetForegroundWindow();\n    return h == IntPtr.Zero ? \"\" : TitleOf(h);\n  }\n\n  public static bool Focus(IntPtr h) {\n    if (IsIconic(h)) ShowWindow(h, 9);\n    return SetForegroundWindow(h);\n  }\n\n  public static void Capture(int x, int y, int w, int h, string path) {\n    using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {\n      using (Graphics g = Graphics.FromImage(bmp)) {\n        g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);\n      }\n      BitmapData d = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);\n      try {\n        int stride = Math.Abs(d.Stride);\n        byte[] buf = new byte[stride * h];\n        Marshal.Copy(d.Scan0, buf, 0, buf.Length);\n        using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write)) {\n          fs.Write(BitConverter.GetBytes(w), 0, 4);\n          fs.Write(BitConverter.GetBytes(h), 0, 4);\n          fs.Write(BitConverter.GetBytes(stride), 0, 4);\n          fs.Write(buf, 0, buf.Length);\n        }\n      } finally { bmp.UnlockBits(d); }\n    }\n  }\n\n  static void Send(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }\n\n  static INPUT Mouse(uint flags, uint data) {\n    INPUT i = new INPUT();\n    i.type = 0;\n    i.u.mi.dwFlags = flags;\n    i.u.mi.mouseData = data;\n    return i;\n  }\n\n  static INPUT Key(ushort vk, ushort scan, uint flags) {\n    INPUT i = new INPUT();\n    i.type = 1;\n    i.u.ki.wVk = vk;\n    i.u.ki.wScan = scan;\n    i.u.ki.dwFlags = flags;\n    return i;\n  }\n\n  static bool Extended(int vk) {\n    return vk == 0x21 || vk == 0x22 || vk == 0x23 || vk == 0x24 || (vk >= 0x25 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C;\n  }\n\n  public static void MoveTo(int x, int y) { SetCursorPos(x, y); }\n\n  public static void Click(int x, int y, int button, int count) {\n    SetCursorPos(x, y);\n    Thread.Sleep(30);\n    uint down = button == 2 ? 0x0008u : 0x0002u;\n    uint up = button == 2 ? 0x0010u : 0x0004u;\n    for (int i = 0; i < count; i++) {\n      Send(new INPUT[] { Mouse(down, 0), Mouse(up, 0) });\n      if (i + 1 < count) Thread.Sleep(40);\n    }\n  }\n\n  public static void Wheel(int dx, int dy) {\n    if (dy != 0) Send(new INPUT[] { Mouse(0x0800u, unchecked((uint)dy)) });\n    if (dx != 0) Send(new INPUT[] { Mouse(0x1000u, unchecked((uint)dx)) });\n  }\n\n  public static void KeyChord(int[] vks) {\n    List<INPUT> list = new List<INPUT>();\n    for (int i = 0; i < vks.Length; i++) list.Add(Key((ushort)vks[i], 0, Extended(vks[i]) ? 1u : 0u));\n    for (int i = vks.Length - 1; i >= 0; i--) list.Add(Key((ushort)vks[i], 0, Extended(vks[i]) ? 3u : 2u));\n    Send(list.ToArray());\n  }\n\n  public static void TypeText(string s) {\n    int n = 0;\n    foreach (char c in s) {\n      if (c == '\\r') continue;\n      if (c == '\\n') { KeyChord(new int[] { 0x0D }); continue; }\n      if (c == '\\t') { KeyChord(new int[] { 0x09 }); continue; }\n      Send(new INPUT[] { Key(0, c, 4u), Key(0, c, 6u) });\n      n++;\n      if ((n & 31) == 0) Thread.Sleep(5);\n    }\n  }\n\n  public static void Cursor(out int x, out int y, out bool esc) {\n    POINT p;\n    GetCursorPos(out p);\n    x = p.X; y = p.Y;\n    esc = (GetAsyncKeyState(0x1B) & 0x8000) != 0;\n  }\n}\n'@\nAdd-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition $csharp\n[W]::Init()\nAdd-Type -AssemblyName System.Windows.Forms\nAdd-Type -AssemblyName System.Drawing\n$uia = $true\ntry { Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes } catch { $uia = $false }\n\nfunction Send($obj) {\n  [Console]::Out.WriteLine((ConvertTo-Json -InputObject $obj -Compress -Depth 5))\n  [Console]::Out.Flush()\n}\nfunction B64([string]$s) {\n  if ([string]::IsNullOrEmpty($s)) { return '' }\n  return $utf8.GetString([Convert]::FromBase64String($s))\n}\nfunction Get-Monitors {\n  $all = @([System.Windows.Forms.Screen]::AllScreens)\n  $ordered = @($all | Where-Object { $_.Primary }) + @($all | Where-Object { -not $_.Primary })\n  $list = @()\n  $i = 0\n  foreach ($s in $ordered) {\n    $list += ,@{ index = $i; x = $s.Bounds.X; y = $s.Bounds.Y; width = $s.Bounds.Width; height = $s.Bounds.Height; primary = [bool]$s.Primary }\n    $i++\n  }\n  return ,$list\n}\nfunction Get-Controls([int64]$hwnd, [int]$budget, [int]$max) {\n  if (-not $uia) { throw '[screen_unsupported] UI Automation is not available on this host' }\n  $sw = [Diagnostics.Stopwatch]::StartNew()\n  if ($hwnd -eq 0) { $hwnd = [W]::ForegroundHandle() }\n  if ($hwnd -eq 0) { return @() }\n  $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)\n  $ct = [System.Windows.Automation.ControlType]\n  $prop = [System.Windows.Automation.AutomationElement]::ControlTypeProperty\n  $types = @($ct::Button, $ct::CheckBox, $ct::ComboBox, $ct::Edit, $ct::Hyperlink, $ct::ListItem, $ct::MenuItem, $ct::RadioButton, $ct::Slider, $ct::Spinner, $ct::SplitButton, $ct::TabItem, $ct::TreeItem, $ct::DataItem)\n  $conds = @()\n  foreach ($t in $types) { $conds += New-Object System.Windows.Automation.PropertyCondition($prop, $t) }\n  $anyType = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conds)\n  $visible = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)\n  $enabled = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true)\n  $cond = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($anyType, $visible, $enabled))\n  $cr = New-Object System.Windows.Automation.CacheRequest\n  $cr.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::NameProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::ControlTypeProperty)\n  $scope = $cr.Activate()\n  try { $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) } finally { $scope.Dispose() }\n  $out = New-Object System.Collections.ArrayList\n  foreach ($e in $nodes) {\n    if ($sw.ElapsedMilliseconds -gt $budget) { break }\n    try {\n      $r = $e.Cached.BoundingRectangle\n      if ($r.IsEmpty -or $r.Width -lt 4 -or $r.Height -lt 4) { continue }\n      $role = ([string]$e.Cached.ControlType.ProgrammaticName).Replace('ControlType.', '')\n      [void]$out.Add(@{ x1 = [int]$r.Left; y1 = [int]$r.Top; x2 = [int]$r.Right; y2 = [int]$r.Bottom; name = [string]$e.Cached.Name; role = $role })\n    } catch { continue }\n    if ($out.Count -ge $max) { break }\n  }\n  return ,$out\n}\n\nSend @{ ready = $true; scale = [W]::Scale(); uia = $uia }\nwhile ($true) {\n  $line = [Console]::In.ReadLine()\n  if ($null -eq $line) { break }\n  if ($line.Trim().Length -eq 0) { continue }\n  $id = 0\n  try {\n    $req = $line | ConvertFrom-Json\n    $id = [int]$req.id\n    switch ($req.cmd) {\n      'ping' { Send @{ id = $id; ok = $true; scale = [W]::Scale(); monitors = (Get-Monitors) } }\n      'capture' {\n        $title = B64 $req.titleB64\n        $hwnd = [IntPtr]::Zero\n        $matched = $null\n        $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n        if ($title.Length -gt 0) {\n          $matched = [W]::FindWindow($title, [ref]$hwnd)\n          if ([string]::IsNullOrEmpty($matched)) { throw '[screen_target] no visible window has a title containing that text' }\n          [int]$l = 0; [int]$t = 0; [int]$r = 0; [int]$b = 0\n          [void][W]::FrameRect($hwnd, [ref]$l, [ref]$t, [ref]$r, [ref]$b)\n          $x = [Math]::Max($l, $vs.Left); $y = [Math]::Max($t, $vs.Top)\n          $w = [Math]::Min($r, $vs.Right) - $x; $h = [Math]::Min($b, $vs.Bottom) - $y\n        } else {\n          $mons = Get-Monitors\n          $idx = [int]$req.monitor\n          if ($idx -lt 0 -or $idx -ge $mons.Count) { throw \"[screen_target] monitor index $idx does not exist (found $($mons.Count))\" }\n          $m = $mons[$idx]\n          $x = $m.x; $y = $m.y; $w = $m.width; $h = $m.height\n        }\n        if ($w -lt 2 -or $h -lt 2) { throw '[screen_target] the target area is empty' }\n        [W]::Capture([int]$x, [int]$y, [int]$w, [int]$h, [string]$req.path)\n        Send @{ id = $id; ok = $true; x = $x; y = $y; width = $w; height = $h; scale = [W]::Scale(); title = $matched; hwnd = [int64]$hwnd }\n      }\n      'a11y' {\n        $els = Get-Controls ([int64]$req.hwnd) ([int]$req.budget) ([int]$req.max)\n        Send @{ id = $id; ok = $true; elements = @($els) }\n      }\n      'click' { [W]::Click([int]$req.x, [int]$req.y, [int]$req.button, [int]$req.count); Send @{ id = $id; ok = $true } }\n      'move' { [W]::MoveTo([int]$req.x, [int]$req.y); Send @{ id = $id; ok = $true } }\n      'type' { [W]::TypeText((B64 $req.textB64)); Send @{ id = $id; ok = $true } }\n      'keys' { $vks = [int[]]@($req.vks); [W]::KeyChord($vks); Send @{ id = $id; ok = $true } }\n      'wheel' { [W]::Wheel([int]$req.dx, [int]$req.dy); Send @{ id = $id; ok = $true } }\n      'focus' {\n        $ft = B64 $req.titleB64\n        $fh = [IntPtr]::Zero\n        $fm = [W]::FindWindow($ft, [ref]$fh)\n        $did = $false\n        if (-not [string]::IsNullOrEmpty($fm)) { $did = [W]::Focus($fh) }\n        Send @{ id = $id; ok = $true; focused = $did; title = $fm }\n      }\n      'foreground' { Send @{ id = $id; ok = $true; title = [W]::ForegroundTitle() } }\n      'cursor' {\n        [int]$cx = 0; [int]$cy = 0; [bool]$esc = $false\n        [W]::Cursor([ref]$cx, [ref]$cy, [ref]$esc)\n        Send @{ id = $id; ok = $true; x = $cx; y = $cy; esc = $esc }\n      }\n      default { throw \"unknown worker command\" }\n    }\n  } catch {\n    Send @{ id = $id; ok = $false; error = [string]$_.Exception.Message }\n  }\n}\n";
+
+const WIN_VK: Record<string, number> = {
+  ctrl: 0x11, shift: 0x10, alt: 0x12, meta: 0x5b, enter: 0x0d, escape: 0x1b, tab: 0x09, space: 0x20, backspace: 0x08, delete: 0x2e, insert: 0x2d,
+  home: 0x24, end: 0x23, pageup: 0x21, pagedown: 0x22, left: 0x25, up: 0x26, right: 0x27, down: 0x28, capslock: 0x14, printscreen: 0x2c,
+  minus: 0xbd, equal: 0xbb, comma: 0xbc, period: 0xbe, slash: 0xbf, semicolon: 0xba, quote: 0xde, leftbracket: 0xdb, rightbracket: 0xdd,
+  backslash: 0xdc, grave: 0xc0,
+  "-": 0xbd, "=": 0xbb, ",": 0xbc, ".": 0xbe, "/": 0xbf, ";": 0xba, "'": 0xde, "[": 0xdb, "]": 0xdd, "\\": 0xdc, "\u0060": 0xc0,
+};
+
+function winVirtualKey(name: string): number {
+  const k = canonicalKey(name);
+  if (WIN_VK[k] !== undefined) return WIN_VK[k];
+  if (/^[a-z]$/.test(k)) return k.toUpperCase().charCodeAt(0);
+  if (/^[0-9]$/.test(k)) return k.charCodeAt(0);
+  const f = /^f([1-9]|1[0-9]|2[0-4])$/.exec(k);
+  if (f) return 0x6f + Number(f[1]);
+  throw new Error("[screen_key] unknown key name: " + String(name).slice(0, 30));
+}
+
+type WorkerReply = { id?: number; ok?: boolean; ready?: boolean; error?: string } & Record<string, unknown>;
+
+function b64(text: string): string {
+  return Buffer.from(text, "utf8").toString("base64");
+}
+
+/** Windows: one resident PowerShell process; JSON lines in, JSON lines out; raw pixels via a temp file. */
+class WindowsBackend implements ScreenBackend {
+  readonly name = "windows";
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private starting: Promise<void> | null = null;
+  private ready = false;
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (reply: WorkerReply) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
+  private queue: Promise<unknown> = Promise.resolve();
+  private idle: NodeJS.Timeout | null = null;
+  private errTail = "";
+  private readonly scriptFile = path.join(os.tmpdir(), "venira-screen-" + process.pid + ".ps1");
+  private readonly rawFile = path.join(os.tmpdir(), "venira-screen-" + process.pid + ".raw");
+
+  private startWorker(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      fs.writeFile(this.scriptFile, WIN_WORKER_SOURCE, "utf8")
+        .then(() => {
+          const command = "Get-Content -Raw -LiteralPath '" + this.scriptFile.replace(/'/g, "''") + "' | Invoke-Expression";
+          const child = spawn(
+            "powershell.exe",
+            ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+            { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
+          );
+          this.proc = child;
+          this.ready = false;
+          const decoder = new StringDecoder("utf8");
+          let buffer = "";
+          const readyTimer = setTimeout(() => {
+            this.killWorker();
+            reject(new Error("[screen_unsupported] the Windows screen worker did not start in 40s. " + this.errTail.slice(-300)));
+          }, 40000);
+          child.on("error", (error) => {
+            clearTimeout(readyTimer);
+            this.proc = null;
+            reject(new Error("[screen_unsupported] powershell.exe could not start: " + error.message));
+          });
+          child.stderr.on("data", (chunk: Buffer) => {
+            this.errTail = (this.errTail + chunk.toString("utf8")).slice(-2000);
+          });
+          child.stdout.on("data", (chunk: Buffer) => {
+            buffer += decoder.write(chunk);
+            let nl = buffer.indexOf("\n");
+            while (nl >= 0) {
+              const line = buffer.slice(0, nl).trim();
+              buffer = buffer.slice(nl + 1);
+              nl = buffer.indexOf("\n");
+              if (!line) continue;
+              let msg: WorkerReply;
+              try {
+                msg = JSON.parse(line) as WorkerReply;
+              } catch {
+                continue;
+              }
+              if (msg.ready) {
+                clearTimeout(readyTimer);
+                this.ready = true;
+                resolve();
+              } else if (typeof msg.id === "number") {
+                const waiter = this.pending.get(msg.id);
+                if (waiter) {
+                  this.pending.delete(msg.id);
+                  clearTimeout(waiter.timer);
+                  waiter.resolve(msg);
+                }
+              }
+            }
+          });
+          child.on("exit", () => {
+            clearTimeout(readyTimer);
+            this.proc = null;
+            this.ready = false;
+            for (const [id, waiter] of this.pending) {
+              clearTimeout(waiter.timer);
+              waiter.reject(new Error("[screen_backend] the Windows screen worker exited. " + this.errTail.slice(-300)));
+              this.pending.delete(id);
+            }
+            reject(new Error("[screen_unsupported] the Windows screen worker exited during start-up. " + this.errTail.slice(-400)));
+          });
+        })
+        .catch((error: unknown) => reject(error instanceof Error ? error : new Error(String(error))));
+    });
+  }
+
+  private async ensureStarted(): Promise<void> {
+    if (this.proc && this.ready) return;
+    if (!this.starting) this.starting = this.startWorker().finally(() => { this.starting = null; });
+    await this.starting;
+  }
+
+  private killWorker(): void {
+    const proc = this.proc;
+    this.proc = null;
+    this.ready = false;
+    if (proc) {
+      try {
+        proc.kill();
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+
+  private sendRaw(cmd: string, payload: Record<string, unknown>, timeoutMs: number): Promise<WorkerReply> {
+    return new Promise<WorkerReply>((resolve, reject) => {
+      const proc = this.proc;
+      if (!proc) {
+        reject(new Error("[screen_backend] the Windows screen worker is not running."));
+        return;
+      }
+      const id = this.nextId++;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        this.killWorker();
+        reject(new Error("[screen_timeout] the screen worker did not answer " + cmd + " in " + timeoutMs + "ms and was restarted."));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      proc.stdin.write(JSON.stringify({ id, cmd, ...payload }) + "\n");
+    });
+  }
+
+  private request(cmd: string, payload: Record<string, unknown>, timeoutMs = 15000): Promise<WorkerReply> {
+    const run = async (): Promise<WorkerReply> => {
+      await this.ensureStarted();
+      if (this.idle) clearTimeout(this.idle);
+      try {
+        const reply = await this.sendRaw(cmd, payload, timeoutMs);
+        if (reply.ok === false) throw new Error(String(reply.error ?? "the screen worker failed"));
+        return reply;
+      } finally {
+        this.idle = setTimeout(() => this.killWorker(), 5 * 60_000);
+        this.idle.unref();
+      }
+    };
+    const next = this.queue.then(run, run);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  async capture(o: { windowTitle?: string; monitorIndex: number }): Promise<CaptureTarget> {
+    const reply = await this.request("capture", {
+      titleB64: o.windowTitle ? b64(o.windowTitle) : "",
+      monitor: o.monitorIndex,
+      path: this.rawFile,
+    });
+    const file = await fs.readFile(this.rawFile);
+    const width = file.readInt32LE(0);
+    const height = file.readInt32LE(4);
+    const stride = file.readInt32LE(8);
+    if (width < 1 || height < 1 || file.length < 12 + stride * height) throw new Error("[screen_capture_failed] the worker returned a damaged frame.");
+    const raster = newRaster(width, height);
+    const out = raster.data;
+    for (let y = 0; y < height; y++) {
+      let p = 12 + y * stride;
+      let o4 = y * width * 4;
+      for (let x = 0; x < width; x++, p += 4, o4 += 4) {
+        out[o4] = file[p + 2];
+        out[o4 + 1] = file[p + 1];
+        out[o4 + 2] = file[p];
+        out[o4 + 3] = 255;
+      }
+    }
+    const scale = typeof reply.scale === "number" && reply.scale >= 1 ? reply.scale : 1;
+    const matched = typeof reply.title === "string" && reply.title ? reply.title : undefined;
+    return {
+      raster,
+      offsetX: Number(reply.x ?? 0),
+      offsetY: Number(reply.y ?? 0),
+      scaleFactor: scale,
+      source: matched ? "window" : "monitor",
+      title: matched,
+      hwnd: matched ? Number(reply.hwnd ?? 0) : undefined,
+    };
+  }
+
+  async a11y(target: CaptureTarget, budgetMs: number, max: number): Promise<Detection[]> {
+    const reply = await this.request("a11y", { hwnd: target.hwnd ?? 0, budget: budgetMs, max }, budgetMs + 4000);
+    const list = Array.isArray(reply.elements) ? (reply.elements as Array<Record<string, unknown>>) : [];
+    return list.map((e) => ({
+      box: [Number(e.x1), Number(e.y1), Number(e.x2), Number(e.y2)] as [number, number, number, number],
+      score: 1,
+      label: typeof e.name === "string" && e.name.trim() ? e.name.replace(/\s+/g, " ").trim().slice(0, 40) : undefined,
+      role: typeof e.role === "string" ? e.role : undefined,
+      source: "a11y" as const,
+    }));
+  }
+
+  async mouse(kind: MouseKind, x: number, y: number): Promise<void> {
+    if (kind === "move") await this.request("move", { x: Math.round(x), y: Math.round(y) });
+    else {
+      await this.request("click", {
+        x: Math.round(x),
+        y: Math.round(y),
+        button: kind === "right_click" ? 2 : 1,
+        count: kind === "double_click" ? 2 : 1,
+      });
+    }
+  }
+
+  async typeText(text: string): Promise<void> {
+    await this.request("type", { textB64: b64(text) }, 15000 + text.length * 8);
+  }
+
+  async hotkey(keys: string[]): Promise<void> {
+    await this.request("keys", { vks: keys.map(winVirtualKey) });
+  }
+
+  async scroll(direction: "up" | "down" | "left" | "right", amount: number): Promise<void> {
+    const notches = 120 * amount;
+    const dx = direction === "right" ? notches : direction === "left" ? -notches : 0;
+    const dy = direction === "up" ? notches : direction === "down" ? -notches : 0;
+    await this.request("wheel", { dx, dy });
+  }
+
+  async focus(title: string): Promise<boolean> {
+    const reply = await this.request("focus", { titleB64: b64(title) });
+    return reply.focused === true;
+  }
+
+  async foreground(): Promise<string> {
+    const reply = await this.request("foreground", {});
+    return typeof reply.title === "string" ? reply.title : "";
+  }
+
+  async interrupted(expected: [number, number] | null): Promise<string | null> {
+    const reply = await this.request("cursor", {});
+    if (reply.esc === true) return "the Escape key was pressed";
+    if (expected && Math.hypot(Number(reply.x) - expected[0], Number(reply.y) - expected[1]) > 8) return "the mouse was moved by the user";
+    return null;
+  }
+
+  dispose(): void {
+    if (this.idle) clearTimeout(this.idle);
+    this.killWorker();
+    fs.unlink(this.scriptFile).catch(() => undefined);
+    fs.unlink(this.rawFile).catch(() => undefined);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Block 6b - macOS and Linux backends, and the backend picker
+// ---------------------------------------------------------------------------
+
+type RunResult = { stdout: string; stderr: string };
+
+/** Run a program (no shell). Errors carry a [code] prefix so callers can report them cleanly. */
+function runCommand(cmd: string, args: string[], timeoutMs = 15000): Promise<RunResult> {
+  return new Promise<RunResult>((resolve, reject) => {
+    execFile(
+      cmd,
+      args,
+      { encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, windowsHide: true },
+      (error, stdout, stderr) => {
+        if (error) {
+          const failure = error as NodeJS.ErrnoException & { killed?: boolean };
+          if (failure.code === "ENOENT") {
+            reject(new Error("[screen_unsupported] the command " + cmd + " is not installed."));
+            return;
+          }
+          if (failure.killed) {
+            reject(new Error("[screen_timeout] " + cmd + " did not finish in " + timeoutMs + "ms."));
+            return;
+          }
+          const text = String(stderr || stdout || failure.message).trim().slice(0, 400);
+          reject(new Error("[screen_backend] " + cmd + " failed: " + text));
+          return;
+        }
+        resolve({ stdout: String(stdout), stderr: String(stderr) });
+      },
+    );
+  });
+}
+
+const commandCache = new Map<string, boolean>();
+
+/** true when a program is on PATH (POSIX only; names come from fixed lists, never from callers). */
+async function commandExists(cmd: string): Promise<boolean> {
+  const cached = commandCache.get(cmd);
+  if (cached !== undefined) return cached;
+  let found = false;
+  try {
+    await runCommand("sh", ["-c", "command -v " + cmd], 4000);
+    found = true;
+  } catch {
+    found = false;
+  }
+  commandCache.set(cmd, found);
+  return found;
+}
+
+function tempPng(): string {
+  return path.join(os.tmpdir(), "venira-screen-" + process.pid + "-" + Date.now() + "-" + Math.floor(Math.random() * 1e6) + ".png");
+}
+
+// ----- macOS ---------------------------------------------------------------
+
+type MacScreen = { x: number; y: number; w: number; h: number; scale: number };
+
+const MAC_SCREENS_JXA = [
+  'ObjC.import("AppKit");',
+  "function run() {",
+  "  var s = $.NSScreen.screens;",
+  "  var mainH = s.objectAtIndex(0).frame.size.height;",
+  "  var out = [];",
+  "  for (var i = 0; i < s.count; i++) {",
+  "    var sc = s.objectAtIndex(i);",
+  "    var f = sc.frame;",
+  "    out.push({ x: f.origin.x, y: mainH - (f.origin.y + f.size.height), w: f.size.width, h: f.size.height, scale: sc.backingScaleFactor });",
+  "  }",
+  "  return JSON.stringify(out);",
+  "}",
+].join("\n");
+
+const MAC_FIND_WINDOW_JXA = [
+  "function run(a) {",
+  "  var q = a[0].toLowerCase();",
+  '  var se = Application("System Events");',
+  "  var ps = se.processes.whose({ backgroundOnly: false })();",
+  "  for (var i = 0; i < ps.length; i++) {",
+  "    var ws;",
+  "    try { ws = ps[i].windows(); } catch (e) { continue; }",
+  "    for (var j = 0; j < ws.length; j++) {",
+  '      var n = "";',
+  '      try { n = ws[j].name() || ""; } catch (e) {}',
+  "      if (n.toLowerCase().indexOf(q) >= 0) {",
+  "        try {",
+  "          var pos = ws[j].position(); var sz = ws[j].size();",
+  "          if (sz[0] > 0 && sz[1] > 0) return JSON.stringify({ title: n, x: pos[0], y: pos[1], w: sz[0], h: sz[1] });",
+  "        } catch (e) {}",
+  "      }",
+  "    }",
+  "  }",
+  "  return JSON.stringify(null);",
+  "}",
+].join("\n");
+
+const MAC_MOUSE_JXA = [
+  'ObjC.import("ApplicationServices"); ObjC.import("Foundation");',
+  "function run(a) {",
+  "  var pt = $.CGPointMake(Number(a[0]), Number(a[1]));",
+  '  var btn = a[2]; var count = Number(a[3]); var right = btn === "right";',
+  "  $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, 0));",
+  '  if (btn === "move") return "ok";',
+  "  $.NSThread.sleepForTimeInterval(0.04);",
+  "  for (var i = 1; i <= count; i++) {",
+  "    var down = $.CGEventCreateMouseEvent(null, right ? $.kCGEventRightMouseDown : $.kCGEventLeftMouseDown, pt, right ? 1 : 0);",
+  "    $.CGEventSetIntegerValueField(down, $.kCGMouseEventClickState, i);",
+  "    $.CGEventPost($.kCGHIDEventTap, down);",
+  "    var up = $.CGEventCreateMouseEvent(null, right ? $.kCGEventRightMouseUp : $.kCGEventLeftMouseUp, pt, right ? 1 : 0);",
+  "    $.CGEventSetIntegerValueField(up, $.kCGMouseEventClickState, i);",
+  "    $.CGEventPost($.kCGHIDEventTap, up);",
+  "    $.NSThread.sleepForTimeInterval(0.05);",
+  "  }",
+  '  return "ok";',
+  "}",
+].join("\n");
+
+const MAC_TYPE_JXA = [
+  "function run(a) {",
+  '  var se = Application("System Events");',
+  '  var lines = a[0].split("\\n");',
+  "  for (var i = 0; i < lines.length; i++) {",
+  "    if (lines[i].length) se.keystroke(lines[i]);",
+  "    if (i < lines.length - 1) se.keyCode(36);",
+  "  }",
+  '  return "ok";',
+  "}",
+].join("\n");
+
+const MAC_KEY_JXA = [
+  "function run(a) {",
+  '  var se = Application("System Events");',
+  '  var using = a[0] ? a[0].split(",") : [];',
+  "  var opts = using.length ? { using: using } : {};",
+  '  if (a[1] === "code") se.keyCode(Number(a[2]), opts); else se.keystroke(a[2], opts);',
+  '  return "ok";',
+  "}",
+].join("\n");
+
+const MAC_SCROLL_JXA = [
+  'ObjC.import("ApplicationServices");',
+  "function run(a) {",
+  "  var e = $.CGEventCreateScrollWheelEvent2(null, $.kCGScrollEventUnitLine, 2, Number(a[0]), Number(a[1]), 0);",
+  "  $.CGEventPost($.kCGHIDEventTap, e);",
+  '  return "ok";',
+  "}",
+].join("\n");
+
+const MAC_FOCUS_JXA = [
+  "function run(a) {",
+  "  var q = a[0].toLowerCase();",
+  '  var se = Application("System Events");',
+  "  var ps = se.processes.whose({ backgroundOnly: false })();",
+  "  for (var i = 0; i < ps.length; i++) {",
+  "    var ws;",
+  "    try { ws = ps[i].windows(); } catch (e) { continue; }",
+  "    for (var j = 0; j < ws.length; j++) {",
+  '      var n = "";',
+  '      try { n = ws[j].name() || ""; } catch (e) {}',
+  "      if (n.toLowerCase().indexOf(q) >= 0) {",
+  "        ps[i].frontmost = true;",
+  '        try { ws[j].actions.byName("AXRaise").perform(); } catch (e) {}',
+  '        return "yes";',
+  "      }",
+  "    }",
+  "  }",
+  '  return "no";',
+  "}",
+].join("\n");
+
+const MAC_FOREGROUND_JXA = [
+  "function run() {",
+  '  var se = Application("System Events");',
+  "  var ps = se.processes.whose({ frontmost: true })();",
+  '  if (!ps.length) return "";',
+  '  var n = "";',
+  '  try { n = ps[0].windows[0].name() || ""; } catch (e) {}',
+  "  return n || ps[0].name();",
+  "}",
+].join("\n");
+
+const MAC_CURSOR_JXA = [
+  'ObjC.import("ApplicationServices");',
+  "function run() {",
+  "  var p = $.CGEventGetLocation($.CGEventCreate(null));",
+  '  return p.x + "," + p.y;',
+  "}",
+].join("\n");
+
+/** System Events key codes for the canonical key names that are not single characters. */
+const MAC_KEY_CODES: Record<string, number> = {
+  enter: 36, tab: 48, space: 49, backspace: 51, escape: 53, delete: 117, home: 115, end: 119,
+  pageup: 116, pagedown: 121, left: 123, right: 124, down: 125, up: 126, capslock: 57,
+  f1: 122, f2: 120, f3: 99, f4: 118, f5: 96, f6: 97, f7: 98, f8: 100, f9: 101, f10: 109, f11: 103, f12: 111,
+};
+
+const MAC_MODIFIERS: Record<string, string> = {
+  ctrl: "control down", shift: "shift down", alt: "option down", meta: "command down",
+};
+
+/** macOS: screencapture for pixels, osascript (JXA + System Events + CoreGraphics) for input. No a11y tier. */
+class MacBackend implements ScreenBackend {
+  readonly name = "macos";
+  private scale = 1;
+
+  private async jxa(script: string, args: string[] = [], timeoutMs = 15000): Promise<string> {
+    try {
+      const result = await runCommand("osascript", ["-l", "JavaScript", "-e", script, ...args], timeoutMs);
+      return result.stdout.trim();
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      if (/-1743|-25211|-1719|not allowed|not authorized|assistive/i.test(text)) {
+        throw new Error(
+          "[screen_permission] macOS blocked the call: allow Accessibility (and Screen Recording) for the app that runs this server in System Settings > Privacy and Security.",
+        );
+      }
+      throw error;
+    }
+  }
+
+  private async monitors(): Promise<MacScreen[]> {
+    const raw = await this.jxa(MAC_SCREENS_JXA);
+    const list = JSON.parse(raw) as MacScreen[];
+    if (!Array.isArray(list) || list.length === 0) throw new Error("[screen_capture_failed] macOS reported no displays.");
+    return list;
+  }
+
+  async capture(o: { windowTitle?: string; monitorIndex: number }): Promise<CaptureTarget> {
+    const screens = await this.monitors();
+    const index = clampInt(o.monitorIndex, 0, screens.length - 1);
+    const mon = screens[index];
+    const scale = mon.scale >= 1 ? mon.scale : 1;
+    this.scale = scale;
+    type MacWindow = { title: string; x: number; y: number; w: number; h: number };
+    let win: MacWindow | null = null;
+    if (o.windowTitle) {
+      win = JSON.parse(await this.jxa(MAC_FIND_WINDOW_JXA, [o.windowTitle])) as MacWindow;
+    }
+    const region = win ?? mon;
+    const file = tempPng();
+    try {
+      const args = ["-x", "-t", "png"];
+      if (win) args.push("-R", [win.x, win.y, win.w, win.h].map((v) => Math.round(v)).join(","));
+      else args.push("-D", String(index + 1));
+      args.push(file);
+      await runCommand("screencapture", args, 20000);
+      const raster = pngDecode(await fs.readFile(file));
+      return {
+        raster,
+        offsetX: Math.round(region.x * scale),
+        offsetY: Math.round(region.y * scale),
+        scaleFactor: scale,
+        source: win ? "window" : "monitor",
+        title: win?.title,
+      };
+    } finally {
+      fs.unlink(file).catch(() => undefined);
+    }
+  }
+
+  async mouse(kind: MouseKind, x: number, y: number): Promise<void> {
+    const button = kind === "right_click" ? "right" : kind === "move" ? "move" : "left";
+    const count = kind === "double_click" ? 2 : 1;
+    await this.jxa(MAC_MOUSE_JXA, [String(x / this.scale), String(y / this.scale), button, String(count)]);
+  }
+
+  async typeText(text: string): Promise<void> {
+    await this.jxa(MAC_TYPE_JXA, [text.replace(/\r\n/g, "\n")], 15000 + text.length * 20);
+  }
+
+  async hotkey(keys: string[]): Promise<void> {
+    const mods: string[] = [];
+    let main = "";
+    for (const key of keys) {
+      if (MAC_MODIFIERS[key]) {
+        if (!mods.includes(MAC_MODIFIERS[key])) mods.push(MAC_MODIFIERS[key]);
+      } else main = key;
+    }
+    if (!main) throw new Error("[screen_bad_keys] a hotkey needs one non-modifier key.");
+    const code = MAC_KEY_CODES[main];
+    if (code !== undefined) await this.jxa(MAC_KEY_JXA, [mods.join(","), "code", String(code)]);
+    else if (main.length === 1) await this.jxa(MAC_KEY_JXA, [mods.join(","), "char", main]);
+    else throw new Error("[screen_bad_keys] unknown key name: " + main);
+  }
+
+  async scroll(direction: "up" | "down" | "left" | "right", amount: number): Promise<void> {
+    const lines = Math.max(1, Math.round(amount)) * 3;
+    const dy = direction === "up" ? lines : direction === "down" ? -lines : 0;
+    const dx = direction === "left" ? lines : direction === "right" ? -lines : 0;
+    await this.jxa(MAC_SCROLL_JXA, [String(dy), String(dx)]);
+  }
+
+  async focus(title: string): Promise<boolean> {
+    return (await this.jxa(MAC_FOCUS_JXA, [title])) === "yes";
+  }
+
+  async foreground(): Promise<string> {
+    return this.jxa(MAC_FOREGROUND_JXA);
+  }
+
+  async interrupted(expected: [number, number] | null): Promise<string | null> {
+    if (!expected) return null;
+    const [px, py] = (await this.jxa(MAC_CURSOR_JXA)).split(",").map(Number);
+    if (Math.hypot(px * this.scale - expected[0], py * this.scale - expected[1]) > 8) return "the mouse was moved by the user";
+    return null;
+  }
+
+  dispose(): void {
+    /* nothing resident: every call is a short-lived process */
+  }
+}
+
+// ----- Linux ---------------------------------------------------------------
+
+/** xdotool key names for the canonical key names that differ. */
+const XDO_KEYS: Record<string, string> = {
+  ctrl: "ctrl", shift: "shift", alt: "alt", meta: "super", enter: "Return", escape: "Escape", backspace: "BackSpace",
+  delete: "Delete", tab: "Tab", space: "space", left: "Left", right: "Right", up: "Up", down: "Down",
+  pageup: "Prior", pagedown: "Next", home: "Home", end: "End", insert: "Insert", capslock: "Caps_Lock", printscreen: "Print",
+};
+
+/** Linux input-event codes for ydotool (US layout). */
+const EVDEV_KEYS: Record<string, number> = (() => {
+  const map: Record<string, number> = {
+    ctrl: 29, shift: 42, alt: 56, meta: 125, enter: 28, escape: 1, backspace: 14, tab: 15, space: 57, delete: 111,
+    home: 102, end: 107, pageup: 104, pagedown: 109, left: 105, right: 106, up: 103, down: 108, insert: 110, capslock: 58,
+  };
+  "qwertyuiop".split("").forEach((c, i) => { map[c] = 16 + i; });
+  "asdfghjkl".split("").forEach((c, i) => { map[c] = 30 + i; });
+  "zxcvbnm".split("").forEach((c, i) => { map[c] = 44 + i; });
+  "1234567890".split("").forEach((c, i) => { map[c] = 2 + i; });
+  for (let n = 1; n <= 10; n++) map["f" + n] = 58 + n;
+  map.f11 = 87;
+  map.f12 = 88;
+  return map;
+})();
+
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^$(){}|\\[\]]/g, "\\$&");
+}
+
+/** Linux: X11 (xdotool) or Wayland (grim + ydotool); capture tool is the first one installed. */
+class LinuxBackend implements ScreenBackend {
+  readonly name = "linux";
+  private readonly wayland = Boolean(process.env.WAYLAND_DISPLAY);
+
+  private async grab(file: string): Promise<void> {
+    const options: Array<[string, string[]]> = this.wayland
+      ? [["grim", [file]], ["gnome-screenshot", ["-f", file]], ["spectacle", ["-b", "-n", "-f", "-o", file]]]
+      : [["maim", [file]], ["scrot", ["-o", "-z", file]], ["import", ["-window", "root", file]], ["gnome-screenshot", ["-f", file]], ["grim", [file]]];
+    let lastError = "";
+    for (const [cmd, args] of options) {
+      if (!(await commandExists(cmd))) continue;
+      try {
+        await runCommand(cmd, args, 20000);
+        return;
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    throw new Error(
+      "[screen_unsupported] no screenshot tool worked. Install " + (this.wayland ? "grim" : "maim (or scrot / imagemagick)") + "." + (lastError ? " Last error: " + lastError : ""),
+    );
+  }
+
+  private async monitorRects(): Promise<Array<[number, number, number, number]>> {
+    try {
+      const out = (await runCommand("xrandr", ["--listmonitors"], 5000)).stdout.split("\n");
+      const rects: Array<{ primary: boolean; box: [number, number, number, number] }> = [];
+      for (const line of out) {
+        const m = /(\d+)\/\d+x(\d+)\/\d+\+(-?\d+)\+(-?\d+)/.exec(line);
+        if (m) rects.push({ primary: line.includes("*"), box: [Number(m[3]), Number(m[4]), Number(m[1]), Number(m[2])] });
+      }
+      rects.sort((a, b) => Number(b.primary) - Number(a.primary));
+      return rects.map((r) => r.box);
+    } catch {
+      return [];
+    }
+  }
+
+  private async findWindow(title: string): Promise<{ title: string; box: [number, number, number, number] } | null> {
+    if (!(await commandExists("xdotool"))) return null;
+    let ids: string[] = [];
+    try {
+      ids = (await runCommand("xdotool", ["search", "--onlyvisible", "--name", escapeRegex(title)], 6000)).stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+    } catch {
+      return null;
+    }
+    for (const id of ids) {
+      try {
+        const geo = (await runCommand("xdotool", ["getwindowgeometry", "--shell", id], 5000)).stdout;
+        const pick = (key: string): number => Number(new RegExp("^" + key + "=(-?\\d+)", "m").exec(geo)?.[1] ?? NaN);
+        const box: [number, number, number, number] = [pick("X"), pick("Y"), pick("WIDTH"), pick("HEIGHT")];
+        if (box.some((v) => !Number.isFinite(v)) || box[2] < 2 || box[3] < 2) continue;
+        const name = (await runCommand("xdotool", ["getwindowname", id], 5000)).stdout.trim();
+        return { title: name || title, box };
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  async capture(o: { windowTitle?: string; monitorIndex: number }): Promise<CaptureTarget> {
+    const file = tempPng();
+    try {
+      await this.grab(file);
+      const full = pngDecode(await fs.readFile(file));
+      const win = o.windowTitle ? await this.findWindow(o.windowTitle) : null;
+      if (win) {
+        const [x, y, w, h] = win.box;
+        const left = clampInt(x, 0, full.width - 1);
+        const top = clampInt(y, 0, full.height - 1);
+        const raster = cropRaster(full, left, top, Math.min(w, full.width - left), Math.min(h, full.height - top));
+        return { raster, offsetX: left, offsetY: top, scaleFactor: 1, source: "window", title: win.title };
+      }
+      const rects = await this.monitorRects();
+      if (rects.length > 1 || o.monitorIndex > 0) {
+        const [x, y, w, h] = rects[clampInt(o.monitorIndex, 0, Math.max(0, rects.length - 1))] ?? [0, 0, full.width, full.height];
+        const left = clampInt(x, 0, full.width - 1);
+        const top = clampInt(y, 0, full.height - 1);
+        return {
+          raster: cropRaster(full, left, top, Math.min(w, full.width - left), Math.min(h, full.height - top)),
+          offsetX: left, offsetY: top, scaleFactor: 1, source: "monitor",
+        };
+      }
+      return { raster: full, offsetX: 0, offsetY: 0, scaleFactor: 1, source: "monitor" };
+    } finally {
+      fs.unlink(file).catch(() => undefined);
+    }
+  }
+
+  private async needInput(): Promise<"xdotool" | "ydotool"> {
+    if (!this.wayland && (await commandExists("xdotool"))) return "xdotool";
+    if (await commandExists("ydotool")) return "ydotool";
+    if (await commandExists("xdotool")) return "xdotool";
+    throw new Error("[screen_unsupported] input needs xdotool (X11) or ydotool (Wayland); install one of them.");
+  }
+
+  async mouse(kind: MouseKind, x: number, y: number): Promise<void> {
+    const tool = await this.needInput();
+    const px = String(Math.round(x));
+    const py = String(Math.round(y));
+    if (tool === "xdotool") {
+      if (kind === "move") await runCommand("xdotool", ["mousemove", px, py]);
+      else {
+        const args = ["mousemove", px, py, "click"];
+        if (kind === "double_click") args.push("--repeat", "2", "--delay", "70");
+        args.push(kind === "right_click" ? "3" : "1");
+        await runCommand("xdotool", args);
+      }
+      return;
+    }
+    await runCommand("ydotool", ["mousemove", "--absolute", "-x", px, "-y", py]);
+    if (kind === "move") return;
+    const code = kind === "right_click" ? "0xC1" : "0xC0";
+    await runCommand("ydotool", ["click", code]);
+    if (kind === "double_click") await runCommand("ydotool", ["click", code]);
+  }
+
+  async typeText(text: string): Promise<void> {
+    const tool = await this.needInput();
+    const timeout = 15000 + text.length * 30;
+    if (tool === "xdotool") await runCommand("xdotool", ["type", "--delay", "12", "--clearmodifiers", "--", text], timeout);
+    else await runCommand("ydotool", ["type", "--", text], timeout);
+  }
+
+  async hotkey(keys: string[]): Promise<void> {
+    const tool = await this.needInput();
+    if (tool === "xdotool") {
+      const combo = keys.map((k) => XDO_KEYS[k] ?? (/^f\d{1,2}$/.test(k) ? k.toUpperCase() : k)).join("+");
+      await runCommand("xdotool", ["key", "--clearmodifiers", combo]);
+      return;
+    }
+    const codes = keys.map((k) => EVDEV_KEYS[k]);
+    if (codes.some((c) => c === undefined)) throw new Error("[screen_bad_keys] unknown key name in: " + keys.join("+"));
+    const seq = [...codes.map((c) => c + ":1"), ...codes.slice().reverse().map((c) => c + ":0")];
+    await runCommand("ydotool", ["key", ...seq]);
+  }
+
+  async scroll(direction: "up" | "down" | "left" | "right", amount: number): Promise<void> {
+    const tool = await this.needInput();
+    const n = Math.max(1, Math.round(amount));
+    if (tool === "xdotool") {
+      const button = direction === "up" ? "4" : direction === "down" ? "5" : direction === "left" ? "6" : "7";
+      await runCommand("xdotool", ["click", "--repeat", String(n), "--delay", "30", button]);
+      return;
+    }
+    const dy = direction === "up" ? n : direction === "down" ? -n : 0;
+    const dx = direction === "right" ? n : direction === "left" ? -n : 0;
+    await runCommand("ydotool", ["mousemove", "--wheel", "-x", String(dx), "-y", String(dy)]);
+  }
+
+  async focus(title: string): Promise<boolean> {
+    if (!(await commandExists("xdotool"))) return false;
+    try {
+      await runCommand("xdotool", ["search", "--onlyvisible", "--name", escapeRegex(title), "windowactivate", "--sync"], 6000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async foreground(): Promise<string> {
+    if (!(await commandExists("xdotool"))) return "";
+    try {
+      return (await runCommand("xdotool", ["getactivewindow", "getwindowname"], 4000)).stdout.trim();
+    } catch {
+      return "";
+    }
+  }
+
+  async interrupted(expected: [number, number] | null): Promise<string | null> {
+    if (!expected || this.wayland || !(await commandExists("xdotool"))) return null;
+    try {
+      const out = (await runCommand("xdotool", ["getmouselocation", "--shell"], 4000)).stdout;
+      const px = Number(/^X=(-?\d+)/m.exec(out)?.[1] ?? NaN);
+      const py = Number(/^Y=(-?\d+)/m.exec(out)?.[1] ?? NaN);
+      if (Number.isFinite(px) && Number.isFinite(py) && Math.hypot(px - expected[0], py - expected[1]) > 8) return "the mouse was moved by the user";
+    } catch {
+      /* no cursor reading: skip the failsafe */
+    }
+    return null;
+  }
+
+  dispose(): void {
+    /* nothing resident */
+  }
+}
+
+// ----- picker --------------------------------------------------------------
+
+let backendInstance: ScreenBackend | null = null;
+
+function getBackend(): ScreenBackend {
+  if (backendInstance) return backendInstance;
+  if (process.platform === "win32") backendInstance = new WindowsBackend();
+  else if (process.platform === "darwin") backendInstance = new MacBackend();
+  else if (process.platform === "linux") backendInstance = new LinuxBackend();
+  else throw new Error("[screen_unsupported] screen tools support Windows, macOS and Linux, not " + process.platform + ".");
+  return backendInstance;
+}
+
+/** Stop the resident worker (called on server shutdown). */
+export function disposeScreenBackend(): void {
+  backendInstance?.dispose();
+  backendInstance = null;
+}
+
+// ---------------------------------------------------------------------------
+// Block 7 - orchestration and the public API
+// ---------------------------------------------------------------------------
+
+type Box = [number, number, number, number];
+
+const DEFAULTS = { confidence: 0.3, iou: 0.45, maxElements: 75, outW: 1280, quality: 80 };
+const A11Y_BUDGET_MS = 2500;
+const UNCHANGED_BELOW_PERCENT = 0.2;
+const ZOOM_PADDING = 150;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function failedScan(message: string, started: number, extra: Partial<VisionScanResult> = {}): VisionScanResult {
+  return {
+    ok: false,
+    source: "monitor",
+    width: 0,
+    height: 0,
+    offsetX: 0,
+    offsetY: 0,
+    scaleFactor: sessionState.lastScaleFactor,
+    diffPercent: 0,
+    unchanged: false,
+    elements: [],
+    detector: "none",
+    backend: backendInstance?.name ?? process.platform,
+    elapsedMs: Date.now() - started,
+    error: message,
+    ...extra,
+  };
+}
+
+/** Clip boxes to the region, drop specks and the window-sized background frame. */
+function tidyBoxes(list: Detection[], width: number, height: number): Detection[] {
+  const out: Detection[] = [];
+  for (const d of list) {
+    const x1 = Math.max(0, d.box[0]);
+    const y1 = Math.max(0, d.box[1]);
+    const x2 = Math.min(width, d.box[2]);
+    const y2 = Math.min(height, d.box[3]);
+    const w = x2 - x1;
+    const h = y2 - y1;
+    if (!(w >= 8 && h >= 8)) continue;
+    if (w > width * 0.9 && h > height * 0.9) continue;
+    out.push({ ...d, box: [x1, y1, x2, y2] });
+  }
+  return out;
+}
+
+/** Capture, optionally zoom/crop, diff against the last capture, detect, number, mark up. */
+export async function inspectScreenUI(options: CaptureOptions = {}): Promise<VisionScanResult> {
+  const started = Date.now();
+  const warnings: string[] = [];
+  try {
+    const backend = getBackend();
+    const maxElements = clampInt(options.maxElements ?? DEFAULTS.maxElements, 1, 400);
+    const target = await backend.capture({ windowTitle: options.windowTitle, monitorIndex: options.monitorIndex ?? 0 });
+    sessionState.lastScaleFactor = target.scaleFactor;
+    if (options.windowTitle && target.source !== "window") {
+      warnings.push("no window matched \"" + options.windowTitle + "\"; the whole monitor was captured instead.");
+    }
+
+    // 1) region: the whole capture, or a crop / zoom in GLOBAL physical pixels
+    let box: Box | null = null;
+    if (options.zoomElementId !== undefined) {
+      const el = sessionState.lastElements.get(options.zoomElementId);
+      if (!el) return failedScan("[screen_unknown_element] element " + options.zoomElementId + " is not in the last capture; run screen_inspect first.", started);
+      box = [el.box[0] - ZOOM_PADDING, el.box[1] - ZOOM_PADDING, el.box[2] + ZOOM_PADDING, el.box[3] + ZOOM_PADDING];
+    } else if (options.cropBox) {
+      box = options.cropBox;
+    }
+    let region = target.raster;
+    let regionX = target.offsetX;
+    let regionY = target.offsetY;
+    if (box) {
+      const lx1 = clampInt(Math.round(box[0] - target.offsetX), 0, target.raster.width - 1);
+      const ly1 = clampInt(Math.round(box[1] - target.offsetY), 0, target.raster.height - 1);
+      const lx2 = clampInt(Math.round(box[2] - target.offsetX), lx1 + 1, target.raster.width);
+      const ly2 = clampInt(Math.round(box[3] - target.offsetY), ly1 + 1, target.raster.height);
+      if (lx2 - lx1 < 4 || ly2 - ly1 < 4) return failedScan("[screen_bad_region] the crop area is outside the captured screen.", started);
+      region = cropRaster(target.raster, lx1, ly1, lx2 - lx1, ly2 - ly1);
+      regionX = target.offsetX + lx1;
+      regionY = target.offsetY + ly1;
+    }
+
+    // 2) visual diff against the previous capture
+    const thumb = grayThumb(region);
+    const previous = sessionState.lastGray;
+    const diffPercent = previous ? thumbDiffPercent(previous, thumb) : 100;
+    const unchanged = previous !== null && diffPercent < UNCHANGED_BELOW_PERCENT;
+    sessionState.lastGray = thumb;
+    const base = {
+      source: target.source,
+      title: target.title,
+      width: region.width,
+      height: region.height,
+      offsetX: regionX,
+      offsetY: regionY,
+      scaleFactor: target.scaleFactor,
+      diffPercent: Math.round(diffPercent * 10) / 10,
+      unchanged,
+      backend: backend.name,
+    };
+    if (options.skipIfUnchanged && unchanged) {
+      return {
+        ok: true,
+        ...base,
+        elements: Array.from(sessionState.lastElements.values()),
+        detector: "none",
+        elapsedMs: Date.now() - started,
+        warnings: warnings.length ? warnings : undefined,
+      };
+    }
+
+    // 3) detection: accessibility tree first, edge detector as the fallback
+    const wanted = options.detector ?? "auto";
+    let detections: Detection[] = [];
+    let detector: DetectorName = "none";
+    if ((wanted === "auto" || wanted === "a11y") && backend.a11y) {
+      try {
+        const raw = await backend.a11y(target, A11Y_BUDGET_MS, maxElements * 4);
+        const local = raw.map((d) => ({ ...d, box: [d.box[0] - regionX, d.box[1] - regionY, d.box[2] - regionX, d.box[3] - regionY] as Box }));
+        detections = suppressOverlaps(tidyBoxes(local, region.width, region.height), options.iouThreshold ?? DEFAULTS.iou);
+        if (detections.length > 0) detector = "a11y";
+        else warnings.push("the accessibility tree returned no usable controls" + (wanted === "auto" ? "; using the edge detector." : "."));
+      } catch (error) {
+        warnings.push("accessibility query failed (" + messageOf(error).slice(0, 160) + ")" + (wanted === "auto" ? "; using the edge detector." : "."));
+      }
+    }
+    if (detections.length === 0 && (wanted === "auto" || wanted === "edges")) {
+      detections = tidyBoxes(
+        detectEdgeElements(region, {
+          confidence: options.confidenceThreshold ?? DEFAULTS.confidence,
+          iou: options.iouThreshold ?? DEFAULTS.iou,
+          max: maxElements,
+        }),
+        region.width,
+        region.height,
+      );
+      detector = "edges";
+    }
+    const elements = numberElements(detections, maxElements, regionX, regionY);
+    sessionState.lastElements = new Map(elements.map((e) => [e.id, e]));
+
+    // 4) marked-up image
+    const local = elements.map((e) => ({ ...e, box: [e.box[0] - regionX, e.box[1] - regionY, e.box[2] - regionX, e.box[3] - regionY] as Box }));
+    const maxW = clampInt(options.maxOutputWidth ?? DEFAULTS.outW, 160, 4096);
+    const outW = box ? Math.min(maxW, region.width * 2) : Math.min(maxW, region.width);
+    const rendered = renderMarked(region, local, {
+      outW,
+      quality: clampInt(options.jpegQuality ?? DEFAULTS.quality, 10, 100),
+      gridStep: options.gridStep ?? 0,
+      originX: regionX,
+      originY: regionY,
+    });
+    return {
+      ok: true,
+      ...base,
+      elements,
+      detector,
+      imageBase64: rendered.data.toString("base64"),
+      imageMimeType: rendered.mime,
+      imageWidth: outW,
+      imageHeight: Math.round(region.height * (outW / region.width)),
+      elapsedMs: Date.now() - started,
+      warnings: warnings.length ? warnings : undefined,
+    };
+  } catch (error) {
+    return failedScan(messageOf(error), started, warnings.length ? { warnings } : {});
+  }
+}
+
+/** Run an action chain against the host screen, then (by default) look again and report the change. */
+export async function interactWithUI(options: InteractOptions): Promise<VisionScanResult> {
+  const started = Date.now();
+  const reports: ActionReport[] = [];
+  const warnings: string[] = [];
+  const fail = (message: string): VisionScanResult => failedScan(message, started, { actions: reports, warnings: warnings.length ? warnings : undefined });
+  if (!Array.isArray(options.actions) || options.actions.length === 0) return fail("[screen_no_actions] give at least one action.");
+  if (options.actions.length > 40) return fail("[screen_too_many_actions] at most 40 actions per call.");
+  let backend: ScreenBackend;
+  try {
+    backend = getBackend();
+  } catch (error) {
+    return fail(messageOf(error));
+  }
+  try {
+    if (options.windowTitle && backend.focus) {
+      const focused = await backend.focus(options.windowTitle);
+      if (!focused) warnings.push("could not focus a window titled \"" + options.windowTitle + "\"; actions go to whatever is in front.");
+      await sleep(150);
+    }
+    let cursor: [number, number] | null = null;
+    const control = process.platform === "darwin" ? "meta" : "ctrl";
+    for (let i = 0; i < options.actions.length; i++) {
+      const action = options.actions[i];
+      if (action.type === "wait") {
+        const ms = clampInt(Number(action.ms) || 0, 0, 10000);
+        await sleep(ms);
+        reports.push({ type: "wait", detail: ms + " ms" });
+        continue;
+      }
+      if (i > 0 && backend.interrupted) {
+        const reason = await backend.interrupted(cursor);
+        if (reason) return fail("[screen_interrupted] stopped before action " + (i + 1) + ": " + reason + ".");
+      }
+      if (options.guard) {
+        const front = backend.foreground ? await backend.foreground().catch(() => "") : "";
+        options.guard(action, i, front);
+      }
+      if (action.type === "click" || action.type === "double_click" || action.type === "right_click") {
+        const point = pointFor(action.elementId, action.x, action.y);
+        await backend.mouse(action.type, point[0], point[1]);
+        cursor = point;
+        reports.push({ type: action.type, detail: (action.elementId !== undefined ? "element " + action.elementId + " " : "") + "at " + point[0] + "," + point[1] });
+        await sleep(160);
+      } else if (action.type === "type") {
+        if (action.elementId !== undefined) {
+          const point = pointFor(action.elementId, undefined, undefined);
+          await backend.mouse("click", point[0], point[1]);
+          cursor = point;
+          await sleep(120);
+          // That click may have moved focus (into a terminal, say): check again.
+          if (options.guard) {
+            const front = backend.foreground ? await backend.foreground().catch(() => "") : "";
+            options.guard(action, i, front);
+          }
+        }
+        if (action.clearBefore) {
+          await backend.hotkey([control, "a"]);
+          await sleep(60);
+          await backend.hotkey(["backspace"]);
+          await sleep(60);
+        }
+        await backend.typeText(action.text);
+        reports.push({ type: "type", detail: action.text.length + " characters" + (action.elementId !== undefined ? " into element " + action.elementId : "") });
+        await sleep(120);
+      } else if (action.type === "hotkey") {
+        const keys = (Array.isArray(action.keys) ? action.keys : []).map(canonicalKey).filter(Boolean);
+        if (keys.length === 0 || keys.length > 5) return fail("[screen_bad_keys] a hotkey needs 1 to 5 keys.");
+        await backend.hotkey(keys);
+        reports.push({ type: "hotkey", detail: keys.join("+") });
+        await sleep(160);
+      } else if (action.type === "scroll") {
+        const amount = clampInt(action.amount ?? 3, 1, 50);
+        await backend.scroll(action.direction, amount);
+        reports.push({ type: "scroll", detail: action.direction + " x" + amount });
+        await sleep(120);
+      }
+    }
+  } catch (error) {
+    return fail(messageOf(error));
+  }
+  if (options.verifyAfter === false) {
+    return {
+      ok: true,
+      source: "monitor",
+      width: 0,
+      height: 0,
+      offsetX: 0,
+      offsetY: 0,
+      scaleFactor: sessionState.lastScaleFactor,
+      diffPercent: 0,
+      unchanged: false,
+      elements: [],
+      detector: "none",
+      backend: backend.name,
+      elapsedMs: Date.now() - started,
+      actions: reports,
+      warnings: warnings.length ? warnings : undefined,
+    };
+  }
+  await sleep(300);
+  const after = await inspectScreenUI({ windowTitle: options.windowTitle, monitorIndex: options.monitorIndex });
+  return {
+    ...after,
+    actions: reports,
+    elapsedMs: Date.now() - started,
+    warnings: [...warnings, ...(after.warnings ?? [])].length ? [...warnings, ...(after.warnings ?? [])] : undefined,
+  };
+}
+
+/** Resolve an element id (from the last capture) or explicit x,y into a global physical point. */
+function pointFor(elementId: number | undefined, x: number | undefined, y: number | undefined): [number, number] {
+  if (elementId !== undefined) {
+    const el = sessionState.lastElements.get(elementId);
+    if (!el) throw new Error("[screen_unknown_element] element " + elementId + " is not in the last capture; run screen_inspect first.");
+    return el.center;
+  }
+  if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) return [Math.round(x), Math.round(y)];
+  throw new Error("[screen_bad_target] give an elementId, or both x and y.");
+}
+
+/** The compact JSON the agent reads: ids, click points and boxes, never the pixels. */
+export function toVisionMap(result: VisionScanResult): Record<string, unknown> {
+  return {
+    ok: result.ok,
+    source: result.source,
+    ...(result.title ? { title: result.title } : {}),
+    region: { x: result.offsetX, y: result.offsetY, width: result.width, height: result.height },
+    ...(result.imageWidth ? { image_size: [result.imageWidth, result.imageHeight ?? 0] } : {}),
+    scale_factor: result.scaleFactor,
+    diff_percent: result.diffPercent,
+    unchanged: result.unchanged,
+    detector: result.detector,
+    backend: result.backend,
+    elements: result.elements.map((e) => ({
+      id: e.id,
+      click_at: e.center,
+      box: e.box,
+      ...(e.label ? { label: e.label } : {}),
+      ...(e.role ? { role: e.role } : {}),
+    })),
+    ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+  };
+}
+
+/** Forget the cached thumbnail and element map (tests, or after the user changes the layout). */
+export function resetScreenSession(): void {
+  sessionState.lastGray = null;
+  sessionState.lastElements = new Map<number, UIElement>();
+  sessionState.lastScaleFactor = 1;
+}
