@@ -27,7 +27,7 @@ If a terminal gains focus mid-chain, the chain stops: send only the remaining ac
 Terminal detection reads the foreground window title, so it is best-effort.
 
 
-## ASCII Vision (spec - unreviewed draft, [REVIEW] markers need sign-off)
+## ASCII Vision (spec - decisions locked 2026-12-04)
 
 Turn a capture (or a local image file) into a structured 2D character-grid picture with
 objects, shading, text/labels at exact coordinates and #RRGGBB color semantics, so
@@ -38,22 +38,23 @@ packages; pure TypeScript on the raster the capture already produces.
 
 **Inputs** (screen_inspect)
 - Source: the raw pixel buffer of the capture (worker .raw = 12-byte header w/h/stride +
-  BGRA) OR a local file via `image_path` [REVIEW: formats - PNG in every backend;
-  Windows additionally JPG/BMP via WIC through a new worker command `load_image`;
-  unsupported format -> [screen_unsupported_image] instead of a partial answer].
+  BGRA) OR a local file via `image_path`. Formats: PNG in every backend; JPG/BMP
+  Windows-only via a new worker command `load_image` (WIC/System.Drawing). Any other
+  format returns [screen_unsupported_image], never a partial answer.
 - Optional semantics: the same `elements` the detector already produced (id, label,
   role, box in global physical pixels). No separate elements payload is accepted.
 - Config args:
   - `ascii`: flag01, default false. true replaces the JPEG image block with the ASCII
-    rendering (the grid is the picture; [REVIEW: chose a dedicated flag over a
-    render_mode enum because include_image=false already exists for text-only maps]).
+    rendering (the grid is the picture). Chosen over a render_mode enum because
+    include_image=false already exists for text-only element maps.
   - `ascii_width`: integer 60..160, default 100.
-  - `edge_threshold`: integer 0..255, default 48 [REVIEW: fixed default; a Sobel
-    magnitude over 8-bit grayscale peaks ~340, 48 keeps flat backgrounds clean].
+  - `edge_threshold`: integer 0..255, default 48 (fixed, overridable per call). A Sobel
+    magnitude over 8-bit grayscale peaks ~340; 48 keeps flat backgrounds clean. Fixed
+    default keeps the pipeline fast and the tests deterministic.
   - `include_colors`: flag01, default true.
-- `VENIRA_TEXT_ONLY_VISION=1` auto-enables ascii [REVIEW: if we keep this, it must be
-  added to ENV_REGISTRY (lib/env-registry.ts) and the README env table, and tested by
-  test:env-registry - or drop it and keep the flag explicit].
+- `VENIRA_TEXT_ONLY_VISION=1` auto-enables ascii. Registered in ENV_REGISTRY
+  (lib/env-registry.ts), documented in the README env table, and covered by
+  test:env-registry.
 
 **Output** (added to the existing envelope data, only when ascii=true)
 - `ascii_art`: the multi-line grid. Colors are NEVER inside it - every line has exactly
@@ -81,8 +82,9 @@ packages; pure TypeScript on the raster the capture already produces.
    [`id`: label] (or bare label), truncated with "..." to fit the cell budget -
    truncation by **display width** (wide chars count 2; Vietnamese diacritics are
    narrow, CJK wide), never by .length.
-4. **Hex colors, outside the grid.** Per element: bg = most common pixel color just
-   inside the border, fg = highest-contrast pixel in the center area vs bg. Regions:
+4. **Hex colors, outside the grid.** Per element: bg = the ring of pixels just inside the border (most common color in that
+   ring, so small buttons do not pick up their own label color), fg = the pixel of maximum
+   luminance contrast to bg in the inner area. Regions:
    flood-fill 4-neighborhood on the downscaled RGB grid, merge neighbors with
    Euclidean distance < 35, skip cells covered by elements and the single largest
    (background) cluster, keep the top 8 by area, drop 1-2 cell speckle.
@@ -96,10 +98,9 @@ packages; pure TypeScript on the raster the capture already produces.
 - **Zero external dependencies.** TS only on the Node side; Windows image-file loading
   reuses the resident PowerShell worker (System.Drawing/WIC, already loaded for
   capture/OCR). No sharp/jimp/opencv.
-- **Latency, split honestly:** the ASCII pipeline over an already-captured raster is
-  p50 < 5 ms for 100x54 (1080p-derived) and < 10 ms at ascii_width 160 [REVIEW: this
-  replaces your 10ms-full-HD figure, which is dominated by the ~2.5 s worker capture
-  that predates this feature and is not measurable from the ASCII stage].
+- **Latency:** the ASCII pipeline over an already-captured raster is p50 < 5 ms for
+  100x54 (1080p-derived) and < 10 ms at ascii_width 160. (The ~2.5 s worker capture
+  that feeds the raster is pre-existing and not part of this budget.)
 - **Layout invariants (pinned by tests):** every line of ascii_art has identical
   display width; elements_map.click_at matches the marked-JPEG click_at of the same
   element within 1 grid cell; color_regions grid_box maps back into the element's
@@ -110,13 +111,12 @@ packages; pure TypeScript on the raster the capture already produces.
   [screen_bad_image]; workers without System.Drawing -> ascii falls back to
   a11y/edge elements without color_regions (warning, not failure).
 
-### Open questions for review
-1. Dedicated `ascii` flag vs `render_mode` enum - pick one (spec assumes the flag).
-2. Keep or drop VENIRA_TEXT_ONLY_VISION (env-registry cost vs convenience).
-3. edge_threshold default 48 vs an adaptive Otsu step (adaptive is ~20 lines but less
-   predictable across themes).
-4. JPG support: Windows-only via WIC acceptable, or skip JPG entirely (PNG/BMP enough)?
-5. elements_map fg/bg sampling: "most common inside border" (robust, cheap) vs
-  "border ring only" (more accurate for padded buttons) - spec assumes most-common.
+### Locked decisions (2026-12-04)
+1. Dedicated `ascii` boolean flag (flag01 style), not a render_mode enum.
+2. Keep VENIRA_TEXT_ONLY_VISION; register in ENV_REGISTRY + README env table + test:env-registry.
+3. edge_threshold fixed default 48, overridable per call (fast, deterministic tests).
+4. JPG/BMP Windows-only via WIC; other OS: PNG only; anything else -> [screen_unsupported_image].
+5. bg = ring of pixels just inside the border (avoids label color on small buttons);
+   fg = max-contrast pixel inside vs bg.
 
 ----------------------------

@@ -28,6 +28,7 @@ import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import zlib from "node:zlib";
+import { envFlag } from "../lib/env.js";
 
 // ---------------------------------------------------------------------------
 // Block 1 - types and the module-scope session cache
@@ -68,6 +69,16 @@ export type CaptureOptions = {
   ocrFallback?: "auto" | "on" | "off";
   /** Internal: skip the marked image render (used by wait_for polling). */
   noImage?: boolean;
+  /** Render the frame as a character grid instead of a JPEG image block. */
+  ascii?: boolean;
+  /** Grid width in columns when ascii=true (60..160, default 100). */
+  asciiWidth?: number;
+  /** Sobel magnitude threshold for edge cells when ascii=true (0..255, default 48). */
+  edgeThreshold?: number;
+  /** Extract #RRGGBB color semantics with the ascii grid (default true). */
+  includeColors?: boolean;
+  /** Decode a local image file instead of capturing the screen. */
+  imagePath?: string;
 };
 
 /** One step of an interaction chain. */
@@ -165,6 +176,20 @@ export type VisionScanResult = {
   diff?: { total: number; added: UIElement[]; changed: UIElement[]; removed: UIElement[] };
   /** true when diff_elements ran but no baseline existed yet (the full map is the baseline). */
   diff_baseline?: boolean;
+  /** The character-grid rendering of the frame (ascii mode only). */
+  ascii_art?: string;
+  /** Grid geometry + element click points + fg/bg hex (ascii mode only). */
+  grid_meta?: {
+    cols: number;
+    rows: number;
+    scale_x: number;
+    scale_y: number;
+    image_width: number;
+    image_height: number;
+    elements_map: Record<string, { click_at: [number, number]; fg: string; bg: string }>;
+  };
+  /** Dominant non-element color clusters for graphic areas (ascii mode only). */
+  color_regions?: Array<{ id: string; hex: string; percent: number; grid_box: [number, number, number, number] }>;
 };
 
 /** The session cache: last thumbnail (visual diff), last element map (zoom/click by id), last scale. */
@@ -189,6 +214,343 @@ export type Raster = { width: number; height: number; data: Uint8Array };
 
 export function newRaster(width: number, height: number): Raster {
   return { width, height, data: new Uint8Array(width * height * 4) };
+}
+// ---------------------------------------------------------------------------
+// ASCII Vision: render a raster as a character grid with objects, shading,
+// labels at exact coordinates and #RRGGBB color semantics. Pure TypeScript;
+// zero packages. See screenshot_tool.md "ASCII Vision" for the spec.
+// ---------------------------------------------------------------------------
+
+/** The 8-level shade scale, dark -> light. */
+const SHADES = ["@", "#", "%", "*", "+", ":", ".", " "];
+
+/** Wide characters (CJK, fullwidth) count as two display columns. */
+function charWidth(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  if (
+    (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2e80 && code <= 0x303e) ||
+    (code >= 0x3041 && code <= 0x33ff) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0xa000 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0x1f300 && code <= 0x1f65f) ||
+    (code >= 0x20000 && code <= 0x3fffd)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+/** Display width of a string (what a monospace grid actually consumes). */
+export function displayWidth(s: string): number {
+  let w = 0;
+  for (const ch of s) w += charWidth(ch);
+  return w;
+}
+
+/** Truncate a label to a display-width budget, adding "..." when cut. */
+export function truncateDisplay(s: string, budget: number): string {
+  if (budget < 1) return "";
+  if (displayWidth(s) <= budget) return s;
+  if (budget < 4) return s.slice(0, budget); // no room for the ellipsis: hard cut
+  const out: string[] = [];
+  let w = 0;
+  for (const ch of s) {
+    const cw = charWidth(ch);
+    if (w + cw > budget - 3) break; // reserve 3 columns for "..."
+    out.push(ch);
+    w += cw;
+  }
+  out.push("...");
+  return out.join("");
+}
+
+/** Downsample an RGBA raster to cols x rows, averaging each channel. */
+function downsampleRgb(src: Raster, cols: number, rows: number): Uint8Array {
+  // Area-average each grid cell. When a cell covers many source pixels, sample on a stride
+  // grid (max ~64 samples per cell) - visually identical averages, O(cols*rows*64) total.
+  const w = src.width;
+  const h = src.height;
+  const out = new Uint8Array(cols * rows * 3);
+  for (let r = 0; r < rows; r++) {
+    const y0 = Math.floor((r / rows) * h);
+    const y1 = Math.max(y0 + 1, Math.floor(((r + 1) / rows) * h));
+    const cellH = y1 - y0;
+    const yStep = Math.max(1, Math.floor(cellH / 8));
+    for (let c = 0; c < cols; c++) {
+      const x0 = Math.floor((c / cols) * w);
+      const x1 = Math.max(x0 + 1, Math.floor(((c + 1) / cols) * w));
+      const cellW = x1 - x0;
+      const xStep = Math.max(1, Math.floor(cellW / 8));
+      let rr = 0, gg = 0, bb = 0, n = 0;
+      for (let y = y0; y < y1; y += yStep) {
+        const rowOff = (y * w) * 4;
+        for (let x = x0; x < x1; x += xStep) {
+          const p = rowOff + x * 4;
+          rr += src.data[p];
+          gg += src.data[p + 1];
+          bb += src.data[p + 2];
+          n++;
+        }
+      }
+      if (n === 0) {
+        const p = (y0 * w + x0) * 4;
+        rr = src.data[p]; gg = src.data[p + 1]; bb = src.data[p + 2]; n = 1;
+      }
+      const o = (r * cols + c) * 3;
+      out[o] = Math.round(rr / n);
+      out[o + 1] = Math.round(gg / n);
+      out[o + 2] = Math.round(bb / n);
+    }
+  }
+  return out;
+}
+function toHex(r: number, g: number, b: number): string {
+  const h = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0").toUpperCase();
+  return "#" + h(r) + h(g) + h(b);
+}
+
+export type AsciiColorRegion = { id: string; hex: string; percent: number; grid_box: [number, number, number, number] };
+export type AsciiGridMeta = {
+  cols: number;
+  rows: number;
+  scale_x: number;
+  scale_y: number;
+  image_width: number;
+  image_height: number;
+  elements_map: Record<string, { click_at: [number, number]; fg: string; bg: string }>;
+};
+export type AsciiRender = {
+  ascii_art: string;
+  grid_meta: AsciiGridMeta;
+  color_regions: AsciiColorRegion[];
+};
+
+/**
+ * Render a raster (with detected elements) as a structured ASCII grid.
+ * Elements carry GLOBAL physical-pixel boxes; regionX/regionY shift them
+ * into region-local pixels before the grid mapping.
+ */
+function luminance(r: number, g: number, b: number): number {
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+export function asciiRender(
+  raster: Raster,
+  elements: UIElement[],
+  regionX: number,
+  regionY: number,
+  opts: { asciiWidth?: number; edgeThreshold?: number; includeColors?: boolean } = {},
+): AsciiRender {
+  const cols = clampInt(opts.asciiWidth ?? 100, 60, 160);
+  const edgeThreshold = clampInt(opts.edgeThreshold ?? 48, 0, 255);
+  const includeColors = opts.includeColors !== false;
+  const rows = Math.max(4, Math.round(cols * (raster.height / raster.width) * 0.5));
+  const rgb = downsampleRgb(raster, cols, rows);
+  const lum = new Float32Array(cols * rows);
+  for (let i = 0; i < lum.length; i++) lum[i] = luminance(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]);
+
+  // Layer 1+2: Sobel edges with a shade fallback.
+  const cells = new Array<string>(rows * cols).fill(" ");
+  for (let r = 1; r < rows - 1; r++) {
+    for (let c = 1; c < cols - 1; c++) {
+      const i = r * cols + c;
+      // Sobel: gx = horizontal derivative (left vs right -> large at vertical edges),
+      // gy = vertical derivative (top vs bottom -> large at horizontal edges).
+      const gx =
+        -lum[i - cols - 1] - 2 * lum[i - 1] - lum[i + cols - 1] +
+        lum[i - cols + 1] + 2 * lum[i + 1] + lum[i + cols + 1];
+      const gy =
+        -lum[i - cols - 1] - 2 * lum[i - cols] - lum[i - cols + 1] +
+        lum[i + cols - 1] + 2 * lum[i + cols] + lum[i + cols + 1];
+      const m = Math.sqrt(gx * gx + gy * gy);
+      if (m >= edgeThreshold) {
+        const a = ((Math.atan2(gy, gx) * (180 / Math.PI)) % 180 + 180) % 180;
+        cells[i] = a < 22.5 || a >= 157.5 ? "|" : a < 67.5 ? "\\" : a < 112.5 ? "-" : "/";
+      } else {
+        const shade = Math.min(7, Math.max(0, Math.round((lum[i] / 255) * 7)));
+        cells[i] = SHADES[7 - shade];
+      }
+    }
+  }
+
+  // Layer 3: element boxes + labels, largest-area first (children over parents).
+  const sx = cols / raster.width;
+  const sy = rows / raster.height;
+  const mapped = elements
+    .map((el) => {
+      const x1 = clampInt(Math.floor((el.box[0] - regionX) * sx), 0, cols - 1);
+      const y1 = clampInt(Math.floor((el.box[1] - regionY) * sy), 0, rows - 1);
+      const x2 = clampInt(Math.ceil((el.box[2] - regionX) * sx), 1, cols);
+      const y2 = clampInt(Math.ceil((el.box[3] - regionY) * sy), 1, rows);
+      return { el, x1, y1, x2, y2 };
+    })
+    .filter((o) => o.x2 - o.x1 >= 1 && o.y2 - o.y1 >= 1)
+    .sort((p, q) => (q.x2 - q.x1) * (q.y2 - q.y1) - (p.x2 - p.x1) * (p.y2 - p.y1));
+  for (const o of mapped) {
+    const w = o.x2 - o.x1;
+    const h = o.y2 - o.y1;
+    for (let r = o.y1; r < o.y2; r++) {
+      for (let c = o.x1; c < o.x2; c++) cells[r * cols + c] = " ";
+    }
+    if (w >= 4 && h >= 3) {
+      for (let c = o.x1; c < o.x2; c++) {
+        cells[o.y1 * cols + c] = c === o.x1 || c === o.x2 - 1 ? "+" : "-";
+        cells[(o.y2 - 1) * cols + c] = c === o.x1 || c === o.x2 - 1 ? "+" : "-";
+      }
+      for (let r = o.y1 + 1; r < o.y2 - 1; r++) {
+        cells[r * cols + o.x1] = "|";
+        cells[r * cols + o.x2 - 1] = "|";
+      }
+    }
+    const label = "[" + o.el.id + ":" + (o.el.label ?? o.el.role ?? "?") + "]";
+    const text = w >= 4 ? truncateDisplay(label, w - 2) : truncateDisplay(label, Math.max(2, cols - o.x1));
+    let tw = 0;
+    let c = o.x1;
+    for (const ch of text) {
+      const cw = charWidth(ch);
+      if (tw + cw > cols - o.x1) break;
+      cells[o.y1 * cols + c] = ch;
+      tw += cw;
+      c += cw;
+    }
+  }
+
+  // Assemble lines with the display-width guarantee (every line fills exactly cols).
+  const lines: string[] = [];
+  for (let r = 0; r < rows; r++) {
+    let line = "";
+    let w = 0;
+    for (let c = 0; c < cols; c++) {
+      const ch = cells[r * cols + c] ?? " ";
+      line += ch;
+      w += charWidth(ch);
+      if (w >= cols) break;
+    }
+    if (w < cols) line += " ".repeat(cols - w);
+    lines.push(line);
+  }
+  const ascii_art = lines.join("\n");
+
+  // Layer 4: hex colors, kept outside the grid.
+  const elements_map: AsciiGridMeta["elements_map"] = {};
+  const covered = new Uint8Array(cols * rows);
+  const color_regions: AsciiColorRegion[] = [];
+  if (includeColors) {
+    for (const o of mapped) {
+      const el = o.el;
+      // Color-sample in the element's own pixel box (global px shifted into the region), not the
+      // coarsened grid cells - that keeps the ring inside the control.
+      const px1 = clampInt(el.box[0] - regionX, 0, raster.width - 1);
+      const py1 = clampInt(el.box[1] - regionY, 0, raster.height - 1);
+      const px2 = clampInt(el.box[2] - regionX, 1, raster.width);
+      const py2 = clampInt(el.box[3] - regionY, 1, raster.height);
+      // bg: a ring 2px inside the border (skips the outer edge and label pixels on small buttons).
+      let br = 0, bg = 0, bb = 0, bn = 0;
+      const ring: Array<[number, number]> = [];
+      const rx1 = clampInt(px1 + 2, 0, raster.width - 1);
+      const ry1 = clampInt(py1 + 2, 0, raster.height - 1);
+      const rx2 = clampInt(px2 - 2, 1, raster.width);
+      const ry2 = clampInt(py2 - 2, 1, raster.height);
+      if (rx2 - rx1 >= 2 && ry2 - ry1 >= 2) {
+        for (let x = rx1; x < rx2; x += Math.max(1, Math.floor((rx2 - rx1) / 20))) ring.push([x, ry1], [x, ry2 - 1]);
+        for (let y = ry1; y < ry2; y += Math.max(1, Math.floor((ry2 - ry1) / 20))) ring.push([rx1, y], [rx2 - 1, y]);
+      } else {
+        for (let y = py1; y < py2; y++) for (let x = px1; x < px2; x++) ring.push([x, y]);
+      }
+      for (const [x, y] of ring) {
+        if (x < 0 || y < 0 || x >= raster.width || y >= raster.height) continue;
+        const p = (y * raster.width + x) * 4;
+        br += raster.data[p]; bg += raster.data[p + 1]; bb += raster.data[p + 2]; bn++;
+      }
+      if (bn > 0) { br = Math.round(br / bn); bg = Math.round(bg / bn); bb = Math.round(bb / bn); }
+      // fg: the pixel with the highest luminance contrast to bg in the inner area.
+      let fr = 255, fg2 = 255, fb = 255, best = -1;
+      const step = Math.max(1, Math.floor(Math.max(px2 - px1, py2 - py1) / 24));
+      for (let y = py1; y < py2; y += step) {
+        for (let x = px1; x < px2; x += step) {
+          const p = (y * raster.width + x) * 4;
+          const cr = raster.data[p], cg = raster.data[p + 1], cb = raster.data[p + 2];
+          const contrast = Math.abs(luminance(cr, cg, cb) - luminance(br, bg, bb));
+          if (contrast > best) { best = contrast; fr = cr; fg2 = cg; fb = cb; }
+        }
+      }
+      if (best <= 0) { fr = 255 - br; fg2 = 255 - bg; fb = 255 - bb; }
+      elements_map[String(el.id)] = {
+        click_at: [el.center[0], el.center[1]],
+        fg: toHex(fr, fg2, fb),
+        bg: toHex(br, bg, bb),
+      };
+      for (let r = o.y1; r < o.y2; r++) for (let c = o.x1; c < o.x2; c++) covered[r * cols + c] = 1;
+    }
+    // color_regions: flood-fill, Euclidean RGB distance < 35, drop the largest
+    // (background) cluster, keep the top 8, ignore 1-2 cell speckle.
+    const visited = new Uint8Array(cols * rows);
+    const clusters: Array<{ cells: number[]; sum: [number, number, number] }> = [];
+    for (let i = 0; i < cols * rows; i++) {
+      if (visited[i] || covered[i]) continue;
+      const stack = [i];
+      visited[i] = 1;
+      const cells: number[] = [i];
+      const sum: [number, number, number] = [rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]];
+      const avg: [number, number, number] = [sum[0], sum[1], sum[2]];
+      while (stack.length > 0) {
+        const p = stack.pop() as number;
+        const pr = Math.floor(p / cols);
+        const pc = p % cols;
+        const nbs: Array<[number, number]> = [[pr, pc - 1], [pr, pc + 1], [pr - 1, pc], [pr + 1, pc]];
+        for (const [nr, nc] of nbs) {
+          if (nr < 0 || nc < 0 || nr >= rows || nc >= cols) continue;
+          const ni = nr * cols + nc;
+          if (visited[ni] || covered[ni]) continue;
+          const dr = rgb[ni * 3] - avg[0];
+          const dg = rgb[ni * 3 + 1] - avg[1];
+          const db = rgb[ni * 3 + 2] - avg[2];
+          if (dr * dr + dg * dg + db * db < 1225) {
+            sum[0] += rgb[ni * 3]; sum[1] += rgb[ni * 3 + 1]; sum[2] += rgb[ni * 3 + 2];
+            visited[ni] = 1;
+            stack.push(ni);
+            cells.push(ni);
+            avg[0] = sum[0] / cells.length; avg[1] = sum[1] / cells.length; avg[2] = sum[2] / cells.length;
+          }
+        }
+      }
+      clusters.push({ cells, sum });
+    }
+    clusters.sort((p, q) => q.cells.length - p.cells.length);
+    const keep = clusters.slice(1).filter((cl) => cl.cells.length >= 3).slice(0, 8);
+    const total = cols * rows;
+    for (let k = 0; k < keep.length; k++) {
+      const cl = keep[k];
+      const n = cl.cells.length;
+      let minC = cols, minR = rows, maxC = -1, maxR = -1;
+      for (const cell of cl.cells) {
+        const r = Math.floor(cell / cols);
+        const c = cell % cols;
+        minC = Math.min(minC, c); minR = Math.min(minR, r);
+        maxC = Math.max(maxC, c); maxR = Math.max(maxR, r);
+      }
+      color_regions.push({
+        id: "c" + (k + 1),
+        hex: toHex(cl.sum[0] / n, cl.sum[1] / n, cl.sum[2] / n),
+        percent: Math.round((n / total) * 1000) / 10,
+        grid_box: [minC, minR, maxC, maxR],
+      });
+    }
+  }
+  const grid_meta: AsciiGridMeta = {
+    cols,
+    rows,
+    scale_x: raster.width / cols,
+    scale_y: raster.height / rows,
+    image_width: raster.width,
+    image_height: raster.height,
+    elements_map,
+  };
+  return { ascii_art, grid_meta, color_regions };
 }
 
 function clampInt(value: number, low: number, high: number): number {
@@ -504,6 +866,89 @@ export function pngDecode(buf: Buffer): Raster {
   return out;
 }
 
+/**
+ * Decode a local image file (already resolved to an absolute path by the caller) into an RGBA
+ * raster. PNG is decoded in pure TypeScript on every platform; on Windows, JPG/BMP go through
+ * a one-shot PowerShell System.Drawing decode into the .raw layout the worker capture uses.
+ * Anything else is a named [screen_unsupported_image] error.
+ */
+export async function decodeLocalImage(absPath: string): Promise<Raster> {
+  const buf = await fs.readFile(absPath);
+  if (buf.length < 8) throw new Error("[screen_unsupported_image] the image file is empty or truncated.");
+  if (buf[0] === 0x89 && buf[1] === 0x50) {
+    return pngDecode(buf);
+  }
+  if (process.platform === "win32") {
+    return decodeWindowsImage(absPath);
+  }
+  throw new Error("[screen_unsupported_image] " + path.extname(absPath).toLowerCase() + " images are only decoded on Windows (PNG works everywhere).");
+}
+
+/** Windows-only: decode a JPG/BMP via System.Drawing in a short-lived powershell, into a .raw file. */
+async function decodeWindowsImage(absPath: string): Promise<Raster> {
+  const rawOut = path.join(os.tmpdir(), "venira-imgdecode-" + process.pid + ".raw");
+  const q = (s: string) => "'" + s.replace(/'/g, "''") + "'";
+  const script = [
+    "Add-Type -AssemblyName System.Drawing",
+    "$img = [System.Drawing.Image]::FromFile(" + q(absPath) + ")",
+    "$w = $img.Width; $h = $img.Height",
+    "$bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)",
+    "$g = [System.Drawing.Graphics]::FromImage($bmp)",
+    "$g.DrawImage($img, 0, 0, $w, $h)",
+    "$g.Dispose()",
+    "$rect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)",
+    "$data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)",
+    "$stride = [Math]::Abs($data.Stride)",
+    "$bytes = New-Object byte[] ($stride * $h)",
+    "[System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length) | Out-Null",
+    "$bmp.UnlockBits($data)",
+    "$fs2 = [System.IO.File]::Create(" + q(rawOut) + ")",
+    "$fs2.Write([BitConverter]::GetBytes($w), 0, 4)",
+    "$fs2.Write([BitConverter]::GetBytes($h), 0, 4)",
+    "$fs2.Write([BitConverter]::GetBytes($stride), 0, 4)",
+    "$fs2.Write($bytes, 0, $bytes.Length)",
+    "$fs2.Close()",
+    "$img.Dispose()",
+  ].join("\n");
+  const child = spawn(
+    "powershell.exe",
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+    { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] },
+  );
+  const errTail: string[] = [];
+  child.stderr.on("data", (d: Buffer) => errTail.push(d.toString("utf8")));
+  const code = await new Promise<number>((resolve) => {
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* already gone */ }
+      resolve(1);
+    }, 30000);
+    child.on("exit", (c) => { clearTimeout(timer); resolve(c ?? 1); });
+  });
+  let rawFileOk = false;
+  try { await fs.access(rawOut); rawFileOk = true; } catch { rawFileOk = false; }
+  if (code !== 0 || !rawFileOk) {
+    // existsSync on the promises fs is sync-safe here (we used the same handle for read).
+    throw new Error("[screen_unsupported_image] the Windows image decode failed: " + errTail.join(" ").slice(-200));
+  }
+  const raw = await fs.readFile(rawOut);
+  await fs.unlink(rawOut).catch(() => {});
+  if (raw.length < 12) throw new Error("[screen_unsupported_image] the Windows image decode returned no pixels.");
+  const width = raw.readInt32LE(0);
+  const height = raw.readInt32LE(4);
+  const stride = raw.readInt32LE(8);
+  const raster = newRaster(width, height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = 12 + y * stride + x * 4;
+      const o = (y * width + x) * 4;
+      raster.data[o] = raw[p + 2];
+      raster.data[o + 1] = raw[p + 1];
+      raster.data[o + 2] = raw[p];
+      raster.data[o + 3] = 255;
+    }
+  }
+  return raster;
+}
 function pngChunk(type: string, data: Uint8Array): Buffer {
   const out = Buffer.alloc(12 + data.length);
   out.writeUInt32BE(data.length, 0);
@@ -2124,7 +2569,19 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
   try {
     const backend = getBackend();
     const maxElements = clampInt(options.maxElements ?? DEFAULTS.maxElements, 1, 400);
-    const target = await backend.capture({ windowTitle: options.windowTitle, monitorIndex: options.monitorIndex ?? 0 });
+    let target;
+    if (options.imagePath) {
+      const raster = await decodeLocalImage(options.imagePath);
+      target = {
+        raster,
+        offsetX: 0,
+        offsetY: 0,
+        scaleFactor: 1,
+        source: "monitor" as const,
+      };
+    } else {
+      target = await backend.capture({ windowTitle: options.windowTitle, monitorIndex: options.monitorIndex ?? 0 });
+    }
     sessionState.lastScaleFactor = target.scaleFactor;
     if (options.windowTitle && target.source !== "window") {
       warnings.push("no window matched \"" + options.windowTitle + "\"; the whole monitor was captured instead.");
@@ -2258,13 +2715,26 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
     const local = elements.map((e) => ({ ...e, box: [e.box[0] - regionX, e.box[1] - regionY, e.box[2] - regionX, e.box[3] - regionY] as Box }));
     const maxW = clampInt(options.maxOutputWidth ?? DEFAULTS.outW, 160, 4096);
     const outW = box ? Math.min(maxW, region.width * 2) : Math.min(maxW, region.width);
-    const rendered = options.noImage ? null : renderMarked(region, local, {
+    let rendered = options.noImage ? null : renderMarked(region, local, {
       outW,
       quality: clampInt(options.jpegQuality ?? DEFAULTS.quality, 10, 100),
       gridStep: options.gridStep ?? 0,
       originX: regionX,
       originY: regionY,
     });
+    // ASCII Vision: when requested (explicit flag or VENIRA_TEXT_ONLY_VISION=1) render the
+    // character grid + hex color semantics instead of the JPEG image block.
+    const asciiWanted = options.ascii === true || envFlag("VENIRA_TEXT_ONLY_VISION", false);
+    let ascii: ReturnType<typeof asciiRender> | null = null;
+    if (asciiWanted) {
+      ascii = asciiRender(region, elements, regionX, regionY, {
+        asciiWidth: options.asciiWidth,
+        edgeThreshold: options.edgeThreshold,
+        includeColors: options.includeColors,
+      });
+      // The grid replaces the image; do not also ship the JPEG.
+      rendered = null;
+    }
     return {
       ok: true,
       ...base,
@@ -2278,6 +2748,13 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
             imageMimeType: rendered.mime,
             imageWidth: outW,
             imageHeight: Math.round(region.height * (outW / region.width)),
+          }
+        : {}),
+      ...(ascii
+        ? {
+            ascii_art: ascii.ascii_art,
+            grid_meta: ascii.grid_meta,
+            color_regions: ascii.color_regions,
           }
         : {}),
       elapsedMs: Date.now() - started,
@@ -2498,6 +2975,9 @@ export function toVisionMap(result: VisionScanResult): Record<string, unknown> {
       : {}),
     ...(result.diff_baseline ? { diff_baseline: true } : {}),
     elements: result.elements.map((e) => visionItem(e)),
+    ...(result.ascii_art ? { ascii_art: result.ascii_art } : {}),
+    ...(result.grid_meta ? { grid_meta: result.grid_meta } : {}),
+    ...(result.color_regions ? { color_regions: result.color_regions } : {}),
     ...(result.warnings?.length ? { warnings: result.warnings } : {}),
   };
 }

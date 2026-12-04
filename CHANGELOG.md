@@ -4,6 +4,30 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+### ASCII Vision for text-only models (2026-12-04)
+
+- **screen_inspect `ascii: true`** (or `VENIRA_TEXT_ONLY_VISION=1`): render the frame as a
+  structured character grid instead of the JPEG image block, so text-only models can "see"
+  a UI or a game frame for ~1,300-2,000 tokens. Pure TypeScript, zero packages.
+  - `ascii_art`: the multi-line grid. Colors are never inside it - every line has the same
+    display width so columns stay aligned.
+  - `grid_meta`: cols/rows, pixel scale, and `elements_map` (per-element click point +
+    fg/bg #RRGGBB; bg sampled from a 2px ring inside the border, fg the max-contrast inner
+    pixel).
+  - `color_regions`: up to 8 dominant non-element color clusters (flood-fill, RGB distance
+    < 35) for graphic/game areas, each with hex + grid bbox + percent.
+- **New args**: `ascii` (flag01), `ascii_width` (60..160, default 100), `edge_threshold`
+  (0..255, default 48), `include_colors` (flag01, default true), `image_path` (workspace-locked
+  local image decode: PNG everywhere, JPG/BMP Windows-only via WIC, else
+  [screen_unsupported_image]).
+- **Pipeline** (tools/screenshot.ts `asciiRender`): area-averaged downsample (stride-sampled,
+  O(cols*rows*64)) -> 3x3 Sobel edges with 4-orientation chars + 8-level shade fallback ->
+  z-ordered element boxes/labels (display-width truncation, CJK-aware) -> hex color
+  extraction + flood-fill color regions. 1080p render p50 < 5 ms.
+- **env**: `VENIRA_TEXT_ONLY_VISION` registered in ENV_REGISTRY + README env table.
+- Schema budget: minimal/default/expert ceilings raised for the new args.
+
+
 ### Screen tools: diff_elements, wait_for, ocr_fallback, hermetic js-executor tests (2026-12-04)
 
 - **screen_inspect `diff_elements`: true** — returns only the added / changed / removed elements

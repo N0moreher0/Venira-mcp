@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import path from "node:path";
 import { buildEnvelope, errorEnvelope, newRequestId, stringify } from "../lib/output.js";
 import type { ToolResult } from "../lib/output.js";
 import { config, flag01, reason_ } from "./project-schema.js";
@@ -128,6 +129,20 @@ function captureOptionsFrom(args: Record<string, unknown>): CaptureOptions {
   if (args.diff_elements === true) options.diffElements = true;
   const ocr = args.ocr_fallback;
   if (ocr === "auto" || ocr === "on" || ocr === "off") options.ocrFallback = ocr;
+  if (args.ascii === true) options.ascii = true;
+  const aw = args.ascii_width;
+  if (typeof aw === "number") options.asciiWidth = aw;
+  const et = args.edge_threshold;
+  if (typeof et === "number") options.edgeThreshold = et;
+  if (args.include_colors === false) options.includeColors = false;
+  const ip = args.image_path;
+  if (typeof ip === "string" && ip.length > 0) {
+    const abs = path.isAbsolute(ip) ? ip : path.resolve(WORKSPACE, ip);
+    if (!abs.startsWith(WORKSPACE + path.sep) && abs !== WORKSPACE) {
+      throw new Error("[path_escape] image_path resolves outside the workspace: " + abs);
+    }
+    options.imagePath = abs;
+  }
   return options;
 }
 
@@ -453,6 +468,31 @@ export function registerScreenTools(server: McpServer): void {
           .enum(["auto", "on", "off"])
           .optional()
           .describe("Windows.Media.Ocr text detection for UIA-blind screens: auto (default) runs it only when the accessibility tree found nothing, on always merges OCR lines, off disables it."),
+        ascii: flag01
+          .optional()
+          .describe("Render the frame as a character grid (ascii_art + grid_meta + color_regions) instead of the JPEG image block, for text-only models. Also on when VENIRA_TEXT_ONLY_VISION=1."),
+        ascii_width: z
+          .number()
+          .int()
+          .min(60)
+          .max(160)
+          .optional()
+          .describe("Grid width in columns when ascii=true (default 100)."),
+        edge_threshold: z
+          .number()
+          .int()
+          .min(0)
+          .max(255)
+          .optional()
+          .describe("Sobel edge threshold for the ascii grid (default 48)."),
+        include_colors: flag01
+          .optional()
+          .describe("Extract #RRGGBB fg/bg and color_regions with the ascii grid (default true)."),
+        image_path: z
+          .string()
+          .max(400)
+          .optional()
+          .describe("Decode a local image file (workspace-locked) instead of capturing the screen. PNG everywhere; JPG/BMP on Windows only."),
         reason: reason_,
       },
     },

@@ -67,3 +67,37 @@
   README.md, screenshot_tool.md, scripts/test-js-executor.ts, scripts/schema-budget.json,
   CHANGELOG.md is git-ignored → not committed)
 - `Update-venira-mcp.txt` / `Update-npcgame-map.txt` are the user's local files — never commit them.
+
+## Chat 7 - ASCII Vision spec (2026-12-04)
+- Wrote structured spec into screenshot_tool.md "ASCII Vision" section, commit 1bc63e7.
+- Replaced the raw Vietnamese draft (which had been committed by accident inside c294ae9) with
+  an English spec carrying [REVIEW] markers where I deviated from the draft:
+  1. ascii flag01 instead of render_mode enum (include_image already exists)
+  2. 10ms Full-HD latency claim split: pipeline-only p50 < 5ms (1080p raster), capture latency is separate
+  3. image_path formats: PNG everywhere, JPG/BMP Windows-only via worker WIC, named error otherwise
+  4. edge_threshold default pinned to 48 (Sobel magnitude peak ~340)
+  5. VENIRA_TEXT_ONLY_VISION needs ENV_REGISTRY + README env table if kept
+  6. display-width truncation (Vietnamese diacritics narrow, CJK wide) - not .length
+- 5 open questions at the end of the spec for user sign-off before implementation.
+
+## Chat 8 - ASCII Vision implementation (2026-12-04)
+- Implemented the locked spec (screenshot_tool.md "ASCII Vision", commit 1bc63e7).
+- Engine: tools/screenshot.ts - asciiRender (integral/stride downsample -> Sobel -> z-order
+  labels -> hex + flood-fill regions), decodeLocalImage (PNG all platforms, JPG/BMP via
+  Windows WIC one-shot powershell), displayWidth/truncateDisplay (CJK-aware).
+- Registration: tools/project-register-screen.ts - ascii/ascii_width/edge_threshold/
+  include_colors/image_path args; image_path path-locked to WORKSPACE.
+- env: VENIRA_TEXT_ONLY_VISION in lib/env-registry.ts + README + lib/env.js envFlag.
+- Fixes found during testing: Sobel gx/gy were swapped (vertical edges mapped to '-');
+  color sampling used coarsened grid cells (off by a cell) -> now uses el.box directly;
+  truncateDisplay reserved only 1 col for "..." -> now 3; downsample was O(W*H*cellArea)
+  -> stride-sampled O(cols*rows*64).
+- Perf: 1080p asciiRender p50 = 3ms (spec target < 5ms). Verified: bg ring #DC2626,
+  fg #FFFFFF exact; color_regions on 2-color frame; uniform display width; Vietnamese
+  narrow + CJK wide truncation.
+- E2E through MCP (dist server, expert mode): ascii=true returns ascii_art + grid_meta
+  (elements_map with real fg/bg hex from the live OpenCode screen) + 8 color_regions.
+  image_path PNG round-trips pixel-exact.
+- Gates: tool-schema 35, env-registry 57 (now 84 vars), check:docs (84 vars), source-shape,
+  schema-budget updated, full verify 558 checks - all green.
+- Commit: feat(screen): ascii vision grid + image_path + VENIRA_TEXT_ONLY_VISION
