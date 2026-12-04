@@ -4,6 +4,32 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+### Screen tools: diff_elements, wait_for, ocr_fallback, hermetic js-executor tests (2026-12-04)
+
+- **screen_inspect `diff_elements`: true** — returns only the added / changed / removed elements
+  against the previous capture of the same target (per-target baseline, keyed by window title or
+  monitor index; a moved box counts as "changed"). First call of a target is the baseline
+  (`diff_baseline: true`, full `elements` list); later calls return the delta in `diff` and an
+  empty `elements` array. Baselines are kept for at most 8 targets; the session is cleared by
+  `resetScreenSession`.
+- **screen_act `wait_for` macro action** — `{type: "wait_for", label, timeout_ms?, poll_ms?}` polls
+  the accessibility tree until an element whose label contains the given text appears (default
+  10 s, poll 500 ms, up to 60 s). Success reports the matched element; timeout returns
+  `[screen_wait_timeout]` with the last-seen elements so the model can retry or fall back to an
+  OCR / edge-detector capture.
+- **screen_inspect `ocr_fallback` (auto | on | off)** — Windows.Media.Ocr text detection for
+  UIA-blind screens (games, custom-rendered UIs, accessibility off). `auto` (default) runs OCR
+  only when the accessibility tree found nothing; `on` always merges OCR lines; `off` disables.
+  OCR runs in a short-lived helper process (reflection-only C# compiled at first use) so an
+  unavailable host never hangs the persistent worker; the result degrades to an
+  `ocr_unavailable` warning and the capture falls back to the accessibility / edge detector.
+- **Fix** the Windows screen worker never settling its start-up promise (a lost `resolve()`
+  call made every first `screen_inspect` / `screen_act` call hang forever); OCR gating now
+  probes lazily and memoizes the answer instead of rejecting at worker start.
+- **Fix** the `VENIRA_*` environment leak in `scripts/test-js-executor.ts` (the test now imports
+  `./clean-env.js` first and builds a hermetic child environment).
+
+
 ### Added - screen tools
 
 - `screen_inspect` / `screen_act`: zero-dependency screen capture and control (`tools/screenshot.ts`).

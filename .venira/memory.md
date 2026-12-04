@@ -43,3 +43,27 @@
 - Shell policy: `sleep 30`, `git status`, `npm --version` = allow; `node -e`/`node <file>`, `ping` = ask; `rm -rf /` = deny. Child stdio la ["ignore","pipe","pipe"].
 - read_file qua venira_read_file trong output mode compact hay tra preview rong voi ranges -> dung search/context hoac grep.
 - Release cu: 6.1.0; site GitHub Pages song ngu EN/VI (node site/build.mjs, base /Venira-mcp); npm publish can 2FA -> user tu chay.
+
+## Chat 6 — screen diff/wait/ocr + env leak (2026-12-04)
+
+- Implemented 4 features in `tools/screenshot.ts` + `tools/project-register-screen.ts`:
+  1. `diff_elements` (per-target baseline, delta-only response, `diff_baseline` flag)
+  2. `wait_for` macro action in `screen_act` actions[] (poll a11y until label appears,
+     timeout → `[screen_wait_timeout]` + last elements)
+  3. `ocr_fallback` auto|on|off (Windows.Media.Ocr via reflection-only C# in a helper
+     powershell process; graceful `ocr_unavailable` warning on hosts without WinRT/language packs)
+  4. persistent worker + env leak: restored lost `resolve()` in `WindowsBackend.startWorker`
+     (root cause of every first screen call hanging >300 s), lazy OCR probe with memoization,
+     hermetic env in `scripts/test-js-executor.ts`
+- Schema budget: minimal 11019 → 11654 B (`test:schema-budget --update --allow-increase`),
+  README byte count updated. expert/default unchanged.
+- E2E probes (G:/Sindra/.venira/probe3.mjs minimal, probe4.mjs expert, wf-test.mjs wait_for,
+  dt3.mjs direct): diff baseline+delta ✓, wait_never → screen_wait_timeout ✓, wait_found →
+  matched element ✓, ocr → ocr_unavailable warning + a11y fallback ✓ (this machine has no
+  WinRT bridge — expected; standard Win10/11 will run OCR for real).
+- `npm run verify`: 558 checks passed. Build clean.
+- Commit: `feat(screen): diff_elements, wait_for, ocr_fallback; fix worker resolve + js-executor env`
+  (files: tools/screenshot.ts, tools/project-register-screen.ts, tools/project-docs.ts,
+  README.md, screenshot_tool.md, scripts/test-js-executor.ts, scripts/schema-budget.json,
+  CHANGELOG.md is git-ignored → not committed)
+- `Update-venira-mcp.txt` / `Update-npcgame-map.txt` are the user's local files — never commit them.
