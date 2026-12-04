@@ -61,6 +61,9 @@ const git = (await load("tools/project-register-git.ts")) as typeof import("../t
 const vcs = (await load("tools/project-register-vcs.ts")) as typeof import("../tools/project-register-vcs.js");
 const toolMode = (await load("tools/project-tool-mode.ts")) as typeof import("../tools/project-tool-mode.js");
 const docs = (await load("tools/project-docs.ts")) as typeof import("../tools/project-docs.js");
+const screen = (await load(
+  "tools/project-register-screen.ts",
+)) as typeof import("../tools/project-register-screen.js");
 
 // Measure what tools/list really serves: registerProjectTools patches registerTool with TOOL_DOCS
 // (model-facing descriptions) before any register* call, so the fake server must be patched too.
@@ -151,6 +154,8 @@ docs.applyToolDocs(fakeMinimalServer);
       shellDeps: { execute: dummy, callHost: dummy } as never,
       clearCaches: () => undefined,
     });
+    // `screen_inspect` is the third minimal door (it returns the real image block).
+    screen.registerScreenTools(fakeMinimalServer);
   } finally {
     if (prevMode === undefined) delete process.env.VENIRA_TOOL_MODE;
     else process.env.VENIRA_TOOL_MODE = prevMode;

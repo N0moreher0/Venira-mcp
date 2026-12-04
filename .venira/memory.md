@@ -1,4 +1,20 @@
+## 2026-12-04 (chat 4): minimal mode quang ba screen_inspect - XONG
+- Van de: o VENIRA_TOOL_MODE=minimal model chi co execute_js + shell_status; raw("screen_inspect") trong execute_js tra JSON, image_included=false, nen model KHONG thay anh that.
+- Da sua: MINIMAL_TOOLS them "screen_inspect" (tools/project-tool-mode.ts); screen_act van di qua raw. test-minimal-mode.ts cap nhat; test-schema-budget.ts do them screen_inspect o hang minimal; scripts/schema-budget.json minimal 8347 -> 10621 B (3 tool). README + CHANGELOG da cap nhat. tsc, test:minimal-mode, test:schema-budget, test:screen-policy, check:docs deu xanh.
+- CAN LAM: restart MCP server (hoac client) de tools/list co screen_inspect; sau do goi tool screen_inspect truc tiep de xem anh.
+- Con dirty khong phai cua chat nay: Update-venira-mcp.txt, Update-npcgame-map.txt (khong commit).
+
 # venira-mcp - handoff note
+
+## 2026-12-04: TOOL MOI screen_inspect / screen_act (zero-dependency) - XONG
+- KET THUC (chat 3): gate = lib/screen-policy.ts theo VENIRA_SECURITY_PROFILE (strict: moi call; balanced: hotkey nguy hiem + go vao terminal; trusted/off: khong hoi). KHONG them env var. Da commit + push. test:js-executor fail 2 check chi do env VENIRA_* cua server lot vao shell (clear VENIRA_TOOL_MODE, VENIRA_JS_EXEC_MODE thi 34/34). Cac muc CON LAI ben duoi da cu.
+
+- Nhiem vu: tools/screenshot.ts = engine 1 file KHONG npm package (capture + PNG/JPEG codec + detect + backend Win/macOS/Linux + input). Spec cu: screenshot_tool.md (ban cu dung node-screenshots/onnx/sharp/nut-js - da bo).
+- Hien trang: ban zero-dep dang nam o .tmp-screen/p1.ts,p2.ts,p3.ts,p4a.ts,p4b.ts,p5.ts (noi theo thu tu = screenshot.ts moi, ~103 KB). tools/screenshot.ts tren dia (43 KB) la ban CU.
+- Da sua (chua commit): lib/sdk-bridge.ts, lib/sdk-registry.ts, server.ts, tools/project-docs.ts, tools/project.ts, tools/project-register-screen.ts (file moi).
+- TIEN DO 2026-12-04 (chat 2): (1) XONG tools/screenshot.ts 103 KB zero-dep; (2) XONG comment/import register-screen; (4) tsc sach, test:schema-budget + test:sdk-integration xanh, smoke Windows/a11y OK (20 elements, skip_if_unchanged OK). test:js-executor #18/#19 fail vi default mode la semi-auto (khong lien quan screen). Snapshot: snap-20261204-210717-113cee. CON LAI: (3) lib/screen-policy.ts CHUA TON TAI (header screenshot.ts da hua hotkey/terminal guard) - cho user chot thiet ke gate; (5) docs (screenshot_tool.md con spec cu node-screenshots/onnx/sharp/nut-js, README, CHANGELOG, AGENTS.md chua nhac screen_inspect); (6) xoa .tmp-screen/ + .tmp-probe/, commit + push.
+- Viec con lai (ban dau): (1) noi p1..p5 -> tools/screenshot.ts, (2) sua comment/import trong project-register-screen.ts cho khop API moi (bo nhac native packages), (3) lib/screen-policy.ts neu header can (hotkey/terminal guard), (4) tsc + npm run verify (schema-budget, sdk-integration), (5) docs: screenshot_tool.md, README, CHANGELOG, AGENTS.md, (6) xoa .tmp-screen/, commit + push (KHONG add Update-*.txt, .venira/).
+- Snapshot truoc khi noi: xem venira.snapshot("list").
 
 ## 2026-11-24 (buoi 4): PHASE 4 + PHASE 5 XONG - DA COMMIT (xem git log)
 

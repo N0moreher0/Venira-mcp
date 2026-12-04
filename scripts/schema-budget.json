@@ -1,15 +1,15 @@
 {
   "expert": {
     "tool_count": 44,
-    "total_bytes": 72422
+    "total_bytes": 72399
   },
   "default": {
     "tool_count": 31,
-    "total_bytes": 53226
+    "total_bytes": 53203
   },
   "minimal": {
-    "tool_count": 2,
-    "total_bytes": 8347
+    "tool_count": 3,
+    "total_bytes": 10621
   },
   "tools": {
     "apply_patch": 1886,
@@ -42,7 +42,7 @@
     "pr_list": 1052,
     "pr_merge": 1495,
     "pr_reopen": 953,
-    "read_audit": 1772,
+    "read_audit": 1767,
     "read_file": 3710,
     "recent_files": 1056,
     "search": 3480,
@@ -52,7 +52,7 @@
     "shell_run": 3102,
     "shell_status": 803,
     "snapshot": 2717,
-    "switch_workspace": 1261,
+    "switch_workspace": 1243,
     "symbol_references": 1426,
     "trace_status": 567,
     "write_file": 1735

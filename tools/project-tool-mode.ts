@@ -107,8 +107,13 @@ export const CORE_TOOLS: readonly string[] = [
  * it, so the model needs a real tool to poll it from the NEXT turn. In this mode
  * `shell_status` also carries the merged `shell_cancel` (action="cancel" +
  * kill_key), so `shell_cancel` itself is not advertised.
+ *
+ * `screen_inspect` is the third door: it is read-only and it is the only way a model
+ * receives the marked-up screenshot as a real MCP image block (the JS SDK path
+ * `raw("screen_inspect")` returns the JSON map only, `image_included: false`).
+ * `screen_act` stays behind `raw("screen_act")`; its big action schema is not worth the budget.
  */
-export const MINIMAL_TOOLS: readonly string[] = ["execute_js", "shell_status"];
+export const MINIMAL_TOOLS: readonly string[] = ["execute_js", "shell_status", "screen_inspect"];
 
 /** Exclusion lists for the modes that are defined by what they leave out. `core` and `minimal` are allowlists. */
 export const TOOL_MODE_EXCLUDES: Record<Exclude<ToolMode, "core" | "minimal">, string[]> = {
