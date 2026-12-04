@@ -26,86 +26,97 @@ screen_inspect never asks. Retry an approved call with the same actions plus app
 If a terminal gains focus mid-chain, the chain stops: send only the remaining actions.
 Terminal detection reads the foreground window title, so it is best-effort.
 
+
+## ASCII Vision (spec - unreviewed draft, [REVIEW] markers need sign-off)
+
+Turn a capture (or a local image file) into a structured 2D character-grid picture with
+objects, shading, text/labels at exact coordinates and #RRGGBB color semantics, so
+text-only models can "see" a UI or a game frame for ~1,300-2,000 tokens. Zero npm
+packages; pure TypeScript on the raster the capture already produces.
+
+### I/O contract
+
+**Inputs** (screen_inspect)
+- Source: the raw pixel buffer of the capture (worker .raw = 12-byte header w/h/stride +
+  BGRA) OR a local file via `image_path` [REVIEW: formats - PNG in every backend;
+  Windows additionally JPG/BMP via WIC through a new worker command `load_image`;
+  unsupported format -> [screen_unsupported_image] instead of a partial answer].
+- Optional semantics: the same `elements` the detector already produced (id, label,
+  role, box in global physical pixels). No separate elements payload is accepted.
+- Config args:
+  - `ascii`: flag01, default false. true replaces the JPEG image block with the ASCII
+    rendering (the grid is the picture; [REVIEW: chose a dedicated flag over a
+    render_mode enum because include_image=false already exists for text-only maps]).
+  - `ascii_width`: integer 60..160, default 100.
+  - `edge_threshold`: integer 0..255, default 48 [REVIEW: fixed default; a Sobel
+    magnitude over 8-bit grayscale peaks ~340, 48 keeps flat backgrounds clean].
+  - `include_colors`: flag01, default true.
+- `VENIRA_TEXT_ONLY_VISION=1` auto-enables ascii [REVIEW: if we keep this, it must be
+  added to ENV_REGISTRY (lib/env-registry.ts) and the README env table, and tested by
+  test:env-registry - or drop it and keep the flag explicit].
+
+**Output** (added to the existing envelope data, only when ascii=true)
+- `ascii_art`: the multi-line grid. Colors are NEVER inside it - every line has exactly
+  the same display width (= ascii_width) so columns stay aligned for any model.
+- `grid_meta`: { cols, rows, scale_x: px/col, scale_y: px/row, image_width, image_height,
+  elements_map: { "<id>": { click_at: [gx, gy] global physical px, fg: "#RRGGBB",
+  bg: "#RRGGBB" } } }.
+- `color_regions`: at most 8 dominant non-element color clusters for graphic areas
+  (games, charts, canvas): { id: "c1"..., hex, percent, grid_box: [col1, row1, col2, row2] }.
+
+### 5-step pipeline
+
+1. **Normalize + aspect-ratio grid.** rows = round(cols * (h / w) * 0.5) (a monospace
+   cell is ~2:1 tall). Downscale by area averaging per channel (keeps RGB for step 4)
+   and compute luminance L = 0.299R + 0.587G + 0.114B for steps 2-3.
+2. **Layer 1 (edges) + Layer 2 (shading).** 3x3 Sobel per cell; magnitude M.
+   M >= edge_threshold -> orientation char: vertical |, horizontal -, right diagonal /,
+   left diagonal \\ (theta = atan2(Gy, Gx) mapped to 45-degree buckets).
+   M < threshold -> 8-level shade @ # % * + : . space (dark -> light).
+3. **Layer 3 (labels + boxes), z-order largest-area first.** Convert each element box to
+   grid coords via cols/w and rows/h (already global physical px, so crop_box and DPI
+   scale are already folded in - the same invariant the marked JPEG uses). Elements
+   wide >= 4 cols and tall >= 3 rows get a + - | frame and their interior shading is
+   cleared; small elements clear only their label area. Label renders as
+   [`id`: label] (or bare label), truncated with "..." to fit the cell budget -
+   truncation by **display width** (wide chars count 2; Vietnamese diacritics are
+   narrow, CJK wide), never by .length.
+4. **Hex colors, outside the grid.** Per element: bg = most common pixel color just
+   inside the border, fg = highest-contrast pixel in the center area vs bg. Regions:
+   flood-fill 4-neighborhood on the downscaled RGB grid, merge neighbors with
+   Euclidean distance < 35, skip cells covered by elements and the single largest
+   (background) cluster, keep the top 8 by area, drop 1-2 cell speckle.
+5. **Pack + integrate.** ascii=true skips the base64 JPEG entirely; the response carries
+   ascii_art + grid_meta + color_regions (+ the normal text-only element map when
+   include_image=false semantics apply). image_path goes through the same workspace
+   path lock as every file tool (path_escape outside the allowed roots).
+
+### Constraints & acceptance
+
+- **Zero external dependencies.** TS only on the Node side; Windows image-file loading
+  reuses the resident PowerShell worker (System.Drawing/WIC, already loaded for
+  capture/OCR). No sharp/jimp/opencv.
+- **Latency, split honestly:** the ASCII pipeline over an already-captured raster is
+  p50 < 5 ms for 100x54 (1080p-derived) and < 10 ms at ascii_width 160 [REVIEW: this
+  replaces your 10ms-full-HD figure, which is dominated by the ~2.5 s worker capture
+  that predates this feature and is not measurable from the ASCII stage].
+- **Layout invariants (pinned by tests):** every line of ascii_art has identical
+  display width; elements_map.click_at matches the marked-JPEG click_at of the same
+  element within 1 grid cell; color_regions grid_box maps back into the element's
+  pixel box; a capture with 0 elements and include_colors=true still returns
+  color_regions for the frame (the game-frame use case).
+- **Graceful degradation:** PNG-only decoders refuse non-PNG with a named error;
+  image_path outside the workspace -> path_escape; ascii on a < 8x8 image ->
+  [screen_bad_image]; workers without System.Drawing -> ascii falls back to
+  a11y/edge elements without color_regions (warning, not failure).
+
+### Open questions for review
+1. Dedicated `ascii` flag vs `render_mode` enum - pick one (spec assumes the flag).
+2. Keep or drop VENIRA_TEXT_ONLY_VISION (env-registry cost vs convenience).
+3. edge_threshold default 48 vs an adaptive Otsu step (adaptive is ~20 lines but less
+   predictable across themes).
+4. JPG support: Windows-only via WIC acceptable, or skip JPG entirely (PNG/BMP enough)?
+5. elements_map fg/bg sampling: "most common inside border" (robust, cheap) vs
+  "border ring only" (more accurate for padded buttons) - spec assumes most-common.
+
 ----------------------------
-Mục mới (chưa review trước, cần review)
-
-
-1. Mục tiêu & Phạm vi
-
-Chuyển đổi khung hình chụp màn hình trực tiếp (screen_inspect) hoặc tệp ảnh cục bộ (image_path) thành bức tranh lưới ký tự ASCII 2D có cấu trúc, kết hợp đồng thời hình khối vật thể, mảng sáng tối, văn bản/nhãn tương tác đúng tọa độ và ngữ nghĩa màu sắc dạng mã Hex (#RRGGBB) mà không làm vỡ bố cục cột của bức tranh. Giải pháp giúp các model thuần chữ (Text-only) hoặc API bị khóa Vision "nhìn" thấu cả giao diện chuẩn lẫn khung hình đồ họa/game với chi phí ~1,300–2,000 tokens và độ trễ dưới 10ms.
-
-2. Giao diện đầu vào & đầu ra (I/O Contract)
-
-
-Đầu vào (Inputs)
-
-• Nguồn ảnh (bắt buộc 1 trong 2):
-	• Bộ đệm pixel thô (RGBA/BGRA/RGB) lấy trực tiếp từ worker chụp màn hình của screen_inspect.
-	• Đường dẫn tệp ảnh cục bộ (image_path: PNG, JPG, BMP) đọc qua API giải mã ảnh có sẵn của OS (trên Windows dùng System.Drawing / WIC có sẵn trong .NET/PowerShell, không cài thư viện ngoài).
-• Dữ liệu ngữ nghĩa tùy chọn (elements): Danh sách phần tử đã bóc tách từ Windows UIA hoặc Windows.Media.Ocr, gồm: mã định danh ngắn (ref), nhãn văn bản (label/text), loại phần tử (role), và khung bao tọa độ gốc (bounds: [x, y, width, height]).
-• Tham số cấu hình:
-	• render_mode: thêm giá trị "ascii" bên cạnh chế độ mặc định.
-	• ascii_width: số cột ký tự chiều ngang (mặc định 100, giới hạn 60..160).
-	• edge_threshold: ngưỡng phát hiện cạnh (mặc định mức trung bình để lọc nhiễu nền phẳng).
-	• include_colors: cờ bật/tắt trích xuất mã màu Hex (mặc định true).
-
-Đầu ra (Output)
-
-• ascii_art: chuỗi văn bản nhiều dòng biểu diễn bức tranh hoàn chỉnh (tuyệt đối không nhúng chuỗi mã Hex vào bên trong lưới này để tránh lệch cột).
-• grid_meta: kích thước lưới (cols, rows), tỷ lệ quy đổi từ lưới về pixel gốc (scale_x, scale_y), và bảng ánh xạ elements_map chứa tâm tọa độ click thực tế kèm cặp màu fg (màu chữ) và bg (màu nền) dạng #RRGGBB cho từng mã ref.
-• color_regions: danh sách các cụm mảng màu chủ đạo (c1, c2...) cho các vùng không có phần tử UIA/OCR (dùng cho Game, Engine, biểu đồ), gồm mã Hex trung bình và vùng tọa độ trên lưới [col1, row1, col2, row2].
-
-3. Quy trình xử lý 5 bước (Pipeline)
-
-
-Bước 1: Chuẩn hóa ảnh & Tính toán lưới bù tỷ lệ (Aspect-Ratio Grid)
-
-1. Tính kích thước lưới bù tỷ lệ Monospace: Vì ký tự đơn cách (monospace) có chiều cao xấp xỉ gấp 2.0 lần chiều rộng, chiều cao lưới bắt buộc phải chia đôi theo tỷ lệ ảnh gốc:
-	• cols = ascii_width
-	• rows = round(cols * (image_height / image_width) * 0.5)
-2. Lấy mẫu vùng đồng thời cho RGB và Mức xám (Area Averaging): Thu nhỏ ảnh về kích thước cols x rows bằng cách tính trung bình cộng từng kênh màu (R, G, B) của khối pixel tương ứng để giữ lại thông tin màu gốc phục vụ Bước 4, đồng thời tính giá trị độ sáng mức xám (0.299*R + 0.587*G + 0.114*B) phục vụ Bước 2.
-
-Bước 2: Dựng Lớp 1 (Đường nét biên) & Lớp 2 (Mảng sáng tối)
-
-Duyệt qua từng ô (col, row) trên lưới mức xám đã thu nhỏ:
-1. Tính đạo hàm không gian (Bộ lọc Sobel 3x3): Tính độ biến thiên độ sáng theo trục ngang (Gx) và trục dọc (Gy).
-2. Phân loại điểm ảnh (Biên vs. Nền):
-	• Tính độ lớn gradient M = sqrt(Gx^2 + Gy^2).
-	• Nếu M >= edge_threshold (Lớp 1 - Đường nét hình khối): Tính góc hướng của cạnh theta = atan2(Gy, Gx) và ánh xạ sang đúng 4 ký tự định hướng:
-		• Cạnh thẳng đứng (quanh 0° hoặc 180°): dùng |
-		• Cạnh nằm ngang (quanh 90° hoặc -90°): dùng - (hoặc _ nếu nằm sát đáy khối)
-		• Cạnh chéo phải (quanh 45° hoặc -135°): dùng /
-		• Cạnh chéo trái (quanh 135° hoặc -45°): dùng \
-	• Nếu M < edge_threshold (Lớp 2 - Đổ bóng mảng sáng tối): Ánh xạ độ sáng vào thang 8 mức từ tối đến sáng (@, #, %, *, +, :, ., và khoảng trắng   cho vùng sáng/trống).
-
-Bước 3: Dựng Lớp 3 (Vẽ đè văn bản & Nhãn tương tác)
-
-1. Sắp xếp thứ tự đè (Z-Order): Sắp xếp danh sách elements từ vùng chứa lớn (container/panel) đến phần tử con nhỏ nhất (button/text) để phần tử con luôn đè lên phần tử cha.
-2. Quy đổi tọa độ: Chuyển khung bao pixel [x, y, w, h] của từng phần tử sang tọa độ lưới [c1, r1, c2, r2] theo tỷ lệ cols / image_width và rows / image_height.
-3. Vẽ khung & Xóa nhiễu nền:
-	• Với phần tử dạng nút bấm/khung nhập liệu đủ lớn (rộng >= 4 cột, cao >= 3 dòng), vẽ khung bằng +, -, | và xóa trắng toàn bộ ký tự đổ bóng/cạnh nằm bên trong lòng khung.
-	• Với phần tử nhỏ hoặc chữ đơn lẻ, chỉ xóa trắng vùng chữ sẽ đè lên.
-4. Ghi đè nhãn định danh: Hiển thị theo mẫu [ref: text] (hoặc text nếu là nhãn tĩnh). Nếu chuỗi dài hơn vùng chứa trên lưới, cắt bớt phần đuôi và thêm ký tự … để tuyệt đối không làm tràn hoặc vỡ cấu trúc hàng ngang.
-
-Bước 4: Trích xuất ngữ nghĩa màu Hex (Không làm vỡ khung lưới)
-
-Khi include_colors: true, thực hiện tách thông tin màu ra khỏi lưới ký tự để giữ bức tranh 2D sạch sẽ:
-1. Màu phần tử tương tác (fg / bg trong elements_map):
-	• Với mỗi phần tử trong elements, lấy mẫu các pixel sát mép trong khung bao (hoặc màu xuất hiện nhiều nhất trong vùng) để tính mã Hex màu nền bg (ví dụ #DC2626 cho nút đỏ, #16A34A cho nút xanh).
-	• Lấy pixel có độ tương phản độ sáng lớn nhất so với bg ở vùng trung tâm phần tử để tính mã Hex màu chữ/icon fg (ví dụ #FFFFFF).
-2. Phân vùng mảng màu đồ họa (color_regions cho Game / Canvas):
-	• Trên lưới màu RGB đã thu nhỏ ở Bước 1, bỏ qua các ô đã bị elements che phủ và bỏ qua màu nền chiếm diện tích lớn nhất.
-	• Gom nhóm các ô liền kề có khoảng cách màu Euclidean trong không gian RGB nhỏ hơn ngưỡng (ví dụ < 35) bằng thuật toán loang (Flood-Fill) trên lưới cols x rows.
-	• Lọc lấy tối đa 8 cụm màu lớn nhất (bỏ qua các đốm nhiễu 1–2 ô), xuất ra danh sách gọn gồm: mã vùng (c1, c2...), mã Hex trung bình (#RRGGBB), tỷ lệ diện tích (%), và khung tọa độ trên lưới [col1, row1, col2, row2].
-
-Bước 5: Đóng gói & Tích hợp vào Venira-mcp
-
-• Tích hợp screen_inspect: Khi truyền render_mode: "ascii" (hoặc bật chế độ tự động khi phát hiện model thuần chữ / biến môi trường VENIRA_TEXT_ONLY_VISION=1), bỏ qua bước mã hóa ảnh base64 và trả về ascii_art + grid_meta + color_regions.
-• Hỗ trợ đọc ảnh độc lập: Cho phép truyền image_path (đã qua kiểm tra khóa VENIRA_WORKSPACE hoặc thư mục cho phép) để Agent dùng chính công cụ này đọc và phân tích màu sắc/bố cục các tệp ảnh tĩnh có sẵn trên máy.
-
-4. Ràng buộc kỹ thuật & Tiêu chí nghiệm thu (Acceptance Criteria)
-
-1. Zero External Dependencies: Không cài thêm thư viện xử lý ảnh bên ngoài (sharp, canvas, jimp, opencv). Xử lý mảng byte pixel thuần bằng TypeScript hoặc tận dụng luôn worker C#/PowerShell có sẵn của Windows.
-2. Độ trễ thực thi: Tổng thời gian từ lúc nhận buffer ảnh Full HD (1920x1080) đến lúc xuất ra chuỗi ascii_art kèm bảng màu Hex phải dưới 10ms (p50).
-3. Bảo toàn bố cục tuyệt đối: Mọi dòng trong chuỗi ascii_art đầu ra phải có độ rộng hiển thị bằng nhau tuyệt đối (display_width === cols), xử lý chuẩn ký tự tiếng Việt có dấu UTF-16/Unicode và tuyệt đối không để chuỗi mã Hex làm lệch cột dọc.
-4. Đồng bộ tọa độ: Tọa độ tâm của từng mã ref trong elements_map và vùng color_regions phải quy đổi chính xác về tọa độ màn hình thật (đã tính cả bù trừ crop_box và DPI Scaling) để screen_act thao tác trúng 100%.
