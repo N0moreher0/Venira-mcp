@@ -322,13 +322,13 @@ export const TOOL_DOCS: Record<string, ToolDoc> = {
     about: "Look at the screen: capture it and return the UI elements numbered (id, click_at, box) next to a marked-up image. Windows uses the accessibility tree, other systems an edge detector. No npm packages needed. The image block costs tokens: repeated checks without looking pass include_image=false (text-only map), or shrink the image with crop_box / max_output_width / jpeg_quality.",
     use: "you need to know what is on the screen, or you want to click a specific control. Run it again after an action to see the new state.",
     avoid: "you only need the files of this workspace (read_file, search).",
-    out: "elements[] {id, click_at, box, label?, role?}, detector, backend, diff_percent, scale_factor, unchanged, region, plus the marked screenshot as an image block. A missing OS helper answers [screen_unsupported] with the tool to install.",
+    out: "elements[] {id, click_at, box, label?, role?, text_source?}, detector, backend, diff_percent, scale_factor, unchanged, region, plus the marked screenshot as an image block. diff_elements returns only added/changed/removed instead of the full list (first call is the baseline). A missing OS helper answers [screen_unsupported] with the tool to install.",
   },
   screen_act: {
     about: "Act on the screen: run a chain of clicks, typing, hotkeys and scrolls against the host, then capture again and report how much the screen changed. Windows, macOS and Linux, no npm packages.",
     use: "you found the control with screen_inspect and now want to click it, type into it or scroll it.",
     avoid: "you only want to look at the screen (screen_inspect).",
-    out: "actions[] (what ran), diff_percent, unchanged, elements[] after the chain, plus the new screenshot as an image block (omit with include_image=false).",
+    out: "actions[] (what ran), diff_percent, unchanged, elements[] after the chain, plus the new screenshot as an image block (omit with include_image=false). wait_for actions stop the chain with the last elements when the label never appears ([screen_wait_timeout]).",
   },
 };
 

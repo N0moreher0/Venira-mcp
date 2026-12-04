@@ -34,7 +34,7 @@ import zlib from "node:zlib";
 // ---------------------------------------------------------------------------
 
 /** Which detector produced the elements. "none" = image only. */
-export type DetectorName = "a11y" | "edges" | "none";
+export type DetectorName = "a11y" | "edges" | "ocr" | "none";
 
 /** How to grab the screen. Every field has a default; windowTitle picks the target. */
 export type CaptureOptions = {
@@ -62,6 +62,12 @@ export type CaptureOptions = {
   detector?: "auto" | DetectorName;
   /** Draw a coordinate grid every N global physical pixels (0 / undefined = off). */
   gridStep?: number;
+  /** Compare against the previous capture of the same target and return only the delta. */
+  diffElements?: boolean;
+  /** OCR fallback for UIA-blind screens: auto = only when a11y found nothing, on = always merge, off = never. */
+  ocrFallback?: "auto" | "on" | "off";
+  /** Internal: skip the marked image render (used by wait_for polling). */
+  noImage?: boolean;
 };
 
 /** One step of an interaction chain. */
@@ -70,7 +76,8 @@ export type ActionCommand =
   | { type: "type"; text: string; elementId?: number; clearBefore?: boolean }
   | { type: "hotkey"; keys: string[] }
   | { type: "scroll"; direction: "up" | "down" | "left" | "right"; amount?: number }
-  | { type: "wait"; ms: number };
+  | { type: "wait"; ms: number }
+  | { type: "wait_for"; label: string; timeout_ms?: number; poll_ms?: number };
 
 /**
  * Per-action hook run right before the action executes (never for waits). It may throw to refuse
@@ -154,6 +161,10 @@ export type VisionScanResult = {
   warnings?: string[];
   /** Why the call failed (empty on success). */
   error?: string;
+  /** Delta against the previous capture of the same target (diff_elements only). */
+  diff?: { total: number; added: UIElement[]; changed: UIElement[]; removed: UIElement[] };
+  /** true when diff_elements ran but no baseline existed yet (the full map is the baseline). */
+  diff_baseline?: boolean;
 };
 
 /** The session cache: last thumbnail (visual diff), last element map (zoom/click by id), last scale. */
@@ -161,10 +172,12 @@ const sessionState: {
   lastGray: Uint8Array | null;
   lastElements: Map<number, UIElement>;
   lastScaleFactor: number;
+  diffBaselines: Map<string, UIElement[]>;
 } = {
   lastGray: null,
   lastElements: new Map<number, UIElement>(),
   lastScaleFactor: 1,
+  diffBaselines: new Map<string, UIElement[]>(),
 };
 
 // ---------------------------------------------------------------------------
@@ -870,6 +883,14 @@ export type Detection = {
   source: DetectorName;
 };
 
+/** One OCR line: a text span with its bounding box, in GLOBAL physical pixels. */
+export type OcrLine = {
+  box: [number, number, number, number];
+  text: string;
+  /** 0-1 recognition confidence (0 when the engine does not report one). */
+  confidence: number;
+};
+
 function boxIou(a: [number, number, number, number], b: [number, number, number, number]): number {
   const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
   const iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
@@ -1149,6 +1170,8 @@ interface ScreenBackend {
   capture(o: { windowTitle?: string; monitorIndex: number }): Promise<CaptureTarget>;
   /** Accessibility-tree controls in GLOBAL physical pixels (tier 1), when the OS offers them. */
   a11y?(target: CaptureTarget, budgetMs: number, max: number): Promise<Detection[]>;
+  /** Windows.Media.Ocr text lines in GLOBAL physical pixels (Windows hosts that expose WinRT). */
+  ocr?(x: number, y: number, w: number, h: number, maxLines: number): Promise<OcrLine[]>;
   mouse(kind: MouseKind, x: number, y: number): Promise<void>;
   typeText(text: string): Promise<void>;
   /** keys are already canonical (see canonicalKey). */
@@ -1161,7 +1184,9 @@ interface ScreenBackend {
   dispose(): void;
 }
 
-const WIN_WORKER_SOURCE = "$ErrorActionPreference = 'Stop'\n$utf8 = New-Object System.Text.UTF8Encoding($false)\n[Console]::OutputEncoding = $utf8\n[Console]::InputEncoding = $utf8\n$csharp = @'\nusing System;\nusing System.Collections.Generic;\nusing System.Drawing;\nusing System.Drawing.Imaging;\nusing System.IO;\nusing System.Runtime.InteropServices;\nusing System.Text;\nusing System.Threading;\n\npublic static class W {\n  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }\n  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }\n  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }\n  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }\n  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }\n  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }\n  delegate bool EnumProc(IntPtr h, IntPtr l);\n\n  [DllImport(\"user32.dll\")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);\n  [DllImport(\"user32.dll\")] static extern bool SetProcessDPIAware();\n  [DllImport(\"user32.dll\")] static extern uint GetDpiForSystem();\n  [DllImport(\"user32.dll\")] static extern bool EnumWindows(EnumProc p, IntPtr l);\n  [DllImport(\"user32.dll\")] static extern bool IsWindowVisible(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool IsIconic(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool GetWindowRect(IntPtr h, out RECT r);\n  [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);\n  [DllImport(\"user32.dll\")] static extern IntPtr GetForegroundWindow();\n  [DllImport(\"user32.dll\")] static extern bool SetForegroundWindow(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool ShowWindow(IntPtr h, int c);\n  [DllImport(\"user32.dll\")] static extern bool SetCursorPos(int x, int y);\n  [DllImport(\"user32.dll\")] static extern bool GetCursorPos(out POINT p);\n  [DllImport(\"user32.dll\")] static extern short GetAsyncKeyState(int vk);\n  [DllImport(\"user32.dll\")] static extern uint SendInput(uint n, INPUT[] i, int size);\n  [DllImport(\"dwmapi.dll\")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);\n\n  static string needle;\n  static IntPtr found;\n  static string foundTitle;\n  static EnumProc cb = new EnumProc(Collect);\n\n  public static void Init() {\n    try {\n      if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();\n    } catch (Exception) {\n      try { SetProcessDPIAware(); } catch (Exception) { }\n    }\n  }\n\n  public static double Scale() {\n    try { return GetDpiForSystem() / 96.0; } catch (Exception) { return 1.0; }\n  }\n\n  static string TitleOf(IntPtr h) {\n    StringBuilder sb = new StringBuilder(512);\n    GetWindowText(h, sb, 512);\n    return sb.ToString();\n  }\n\n  static bool Usable(IntPtr h, string sub, out string title) {\n    title = null;\n    if (!IsWindowVisible(h) || IsIconic(h)) return false;\n    string t = TitleOf(h);\n    if (t.Length == 0) return false;\n    if (t.IndexOf(sub, StringComparison.OrdinalIgnoreCase) < 0) return false;\n    RECT r;\n    if (!GetWindowRect(h, out r) || r.Right - r.Left < 2 || r.Bottom - r.Top < 2) return false;\n    title = t;\n    return true;\n  }\n\n  static bool Collect(IntPtr h, IntPtr l) {\n    string t;\n    if (Usable(h, needle, out t)) { found = h; foundTitle = t; return false; }\n    return true;\n  }\n\n  public static string FindWindow(string sub, out IntPtr hwnd) {\n    needle = sub; found = IntPtr.Zero; foundTitle = null;\n    string t;\n    IntPtr fg = GetForegroundWindow();\n    if (fg != IntPtr.Zero && Usable(fg, sub, out t)) { hwnd = fg; return t; }\n    EnumWindows(cb, IntPtr.Zero);\n    hwnd = found;\n    return foundTitle;\n  }\n\n  public static bool FrameRect(IntPtr h, out int l, out int t, out int r, out int b) {\n    RECT rc = new RECT();\n    int hr = -1;\n    try { hr = DwmGetWindowAttribute(h, 9, out rc, Marshal.SizeOf(typeof(RECT))); } catch (Exception) { hr = -1; }\n    if (hr != 0) {\n      if (!GetWindowRect(h, out rc)) { l = 0; t = 0; r = 0; b = 0; return false; }\n    }\n    l = rc.Left; t = rc.Top; r = rc.Right; b = rc.Bottom;\n    return true;\n  }\n\n  public static long ForegroundHandle() { return GetForegroundWindow().ToInt64(); }\n\n  public static string ForegroundTitle() {\n    IntPtr h = GetForegroundWindow();\n    return h == IntPtr.Zero ? \"\" : TitleOf(h);\n  }\n\n  public static bool Focus(IntPtr h) {\n    if (IsIconic(h)) ShowWindow(h, 9);\n    return SetForegroundWindow(h);\n  }\n\n  public static void Capture(int x, int y, int w, int h, string path) {\n    using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {\n      using (Graphics g = Graphics.FromImage(bmp)) {\n        g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);\n      }\n      BitmapData d = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);\n      try {\n        int stride = Math.Abs(d.Stride);\n        byte[] buf = new byte[stride * h];\n        Marshal.Copy(d.Scan0, buf, 0, buf.Length);\n        using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write)) {\n          fs.Write(BitConverter.GetBytes(w), 0, 4);\n          fs.Write(BitConverter.GetBytes(h), 0, 4);\n          fs.Write(BitConverter.GetBytes(stride), 0, 4);\n          fs.Write(buf, 0, buf.Length);\n        }\n      } finally { bmp.UnlockBits(d); }\n    }\n  }\n\n  static void Send(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }\n\n  static INPUT Mouse(uint flags, uint data) {\n    INPUT i = new INPUT();\n    i.type = 0;\n    i.u.mi.dwFlags = flags;\n    i.u.mi.mouseData = data;\n    return i;\n  }\n\n  static INPUT Key(ushort vk, ushort scan, uint flags) {\n    INPUT i = new INPUT();\n    i.type = 1;\n    i.u.ki.wVk = vk;\n    i.u.ki.wScan = scan;\n    i.u.ki.dwFlags = flags;\n    return i;\n  }\n\n  static bool Extended(int vk) {\n    return vk == 0x21 || vk == 0x22 || vk == 0x23 || vk == 0x24 || (vk >= 0x25 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C;\n  }\n\n  public static void MoveTo(int x, int y) { SetCursorPos(x, y); }\n\n  public static void Click(int x, int y, int button, int count) {\n    SetCursorPos(x, y);\n    Thread.Sleep(30);\n    uint down = button == 2 ? 0x0008u : 0x0002u;\n    uint up = button == 2 ? 0x0010u : 0x0004u;\n    for (int i = 0; i < count; i++) {\n      Send(new INPUT[] { Mouse(down, 0), Mouse(up, 0) });\n      if (i + 1 < count) Thread.Sleep(40);\n    }\n  }\n\n  public static void Wheel(int dx, int dy) {\n    if (dy != 0) Send(new INPUT[] { Mouse(0x0800u, unchecked((uint)dy)) });\n    if (dx != 0) Send(new INPUT[] { Mouse(0x1000u, unchecked((uint)dx)) });\n  }\n\n  public static void KeyChord(int[] vks) {\n    List<INPUT> list = new List<INPUT>();\n    for (int i = 0; i < vks.Length; i++) list.Add(Key((ushort)vks[i], 0, Extended(vks[i]) ? 1u : 0u));\n    for (int i = vks.Length - 1; i >= 0; i--) list.Add(Key((ushort)vks[i], 0, Extended(vks[i]) ? 3u : 2u));\n    Send(list.ToArray());\n  }\n\n  public static void TypeText(string s) {\n    int n = 0;\n    foreach (char c in s) {\n      if (c == '\\r') continue;\n      if (c == '\\n') { KeyChord(new int[] { 0x0D }); continue; }\n      if (c == '\\t') { KeyChord(new int[] { 0x09 }); continue; }\n      Send(new INPUT[] { Key(0, c, 4u), Key(0, c, 6u) });\n      n++;\n      if ((n & 31) == 0) Thread.Sleep(5);\n    }\n  }\n\n  public static void Cursor(out int x, out int y, out bool esc) {\n    POINT p;\n    GetCursorPos(out p);\n    x = p.X; y = p.Y;\n    esc = (GetAsyncKeyState(0x1B) & 0x8000) != 0;\n  }\n}\n'@\nAdd-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition $csharp\n[W]::Init()\nAdd-Type -AssemblyName System.Windows.Forms\nAdd-Type -AssemblyName System.Drawing\n$uia = $true\ntry { Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes } catch { $uia = $false }\n\nfunction Send($obj) {\n  [Console]::Out.WriteLine((ConvertTo-Json -InputObject $obj -Compress -Depth 5))\n  [Console]::Out.Flush()\n}\nfunction B64([string]$s) {\n  if ([string]::IsNullOrEmpty($s)) { return '' }\n  return $utf8.GetString([Convert]::FromBase64String($s))\n}\nfunction Get-Monitors {\n  $all = @([System.Windows.Forms.Screen]::AllScreens)\n  $ordered = @($all | Where-Object { $_.Primary }) + @($all | Where-Object { -not $_.Primary })\n  $list = @()\n  $i = 0\n  foreach ($s in $ordered) {\n    $list += ,@{ index = $i; x = $s.Bounds.X; y = $s.Bounds.Y; width = $s.Bounds.Width; height = $s.Bounds.Height; primary = [bool]$s.Primary }\n    $i++\n  }\n  return ,$list\n}\nfunction Get-Controls([int64]$hwnd, [int]$budget, [int]$max) {\n  if (-not $uia) { throw '[screen_unsupported] UI Automation is not available on this host' }\n  $sw = [Diagnostics.Stopwatch]::StartNew()\n  if ($hwnd -eq 0) { $hwnd = [W]::ForegroundHandle() }\n  if ($hwnd -eq 0) { return @() }\n  $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)\n  $ct = [System.Windows.Automation.ControlType]\n  $prop = [System.Windows.Automation.AutomationElement]::ControlTypeProperty\n  $types = @($ct::Button, $ct::CheckBox, $ct::ComboBox, $ct::Edit, $ct::Hyperlink, $ct::ListItem, $ct::MenuItem, $ct::RadioButton, $ct::Slider, $ct::Spinner, $ct::SplitButton, $ct::TabItem, $ct::TreeItem, $ct::DataItem)\n  $conds = @()\n  foreach ($t in $types) { $conds += New-Object System.Windows.Automation.PropertyCondition($prop, $t) }\n  $anyType = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conds)\n  $visible = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)\n  $enabled = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true)\n  $cond = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($anyType, $visible, $enabled))\n  $cr = New-Object System.Windows.Automation.CacheRequest\n  $cr.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::NameProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::ControlTypeProperty)\n  $scope = $cr.Activate()\n  try { $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) } finally { $scope.Dispose() }\n  $out = New-Object System.Collections.ArrayList\n  foreach ($e in $nodes) {\n    if ($sw.ElapsedMilliseconds -gt $budget) { break }\n    try {\n      $r = $e.Cached.BoundingRectangle\n      if ($r.IsEmpty -or $r.Width -lt 4 -or $r.Height -lt 4) { continue }\n      $role = ([string]$e.Cached.ControlType.ProgrammaticName).Replace('ControlType.', '')\n      [void]$out.Add(@{ x1 = [int]$r.Left; y1 = [int]$r.Top; x2 = [int]$r.Right; y2 = [int]$r.Bottom; name = [string]$e.Cached.Name; role = $role })\n    } catch { continue }\n    if ($out.Count -ge $max) { break }\n  }\n  return ,$out\n}\n\nSend @{ ready = $true; scale = [W]::Scale(); uia = $uia }\nwhile ($true) {\n  $line = [Console]::In.ReadLine()\n  if ($null -eq $line) { break }\n  if ($line.Trim().Length -eq 0) { continue }\n  $id = 0\n  try {\n    $req = $line | ConvertFrom-Json\n    $id = [int]$req.id\n    switch ($req.cmd) {\n      'ping' { Send @{ id = $id; ok = $true; scale = [W]::Scale(); monitors = (Get-Monitors) } }\n      'capture' {\n        $title = B64 $req.titleB64\n        $hwnd = [IntPtr]::Zero\n        $matched = $null\n        $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n        if ($title.Length -gt 0) {\n          $matched = [W]::FindWindow($title, [ref]$hwnd)\n          if ([string]::IsNullOrEmpty($matched)) { throw '[screen_target] no visible window has a title containing that text' }\n          [int]$l = 0; [int]$t = 0; [int]$r = 0; [int]$b = 0\n          [void][W]::FrameRect($hwnd, [ref]$l, [ref]$t, [ref]$r, [ref]$b)\n          $x = [Math]::Max($l, $vs.Left); $y = [Math]::Max($t, $vs.Top)\n          $w = [Math]::Min($r, $vs.Right) - $x; $h = [Math]::Min($b, $vs.Bottom) - $y\n        } else {\n          $mons = Get-Monitors\n          $idx = [int]$req.monitor\n          if ($idx -lt 0 -or $idx -ge $mons.Count) { throw \"[screen_target] monitor index $idx does not exist (found $($mons.Count))\" }\n          $m = $mons[$idx]\n          $x = $m.x; $y = $m.y; $w = $m.width; $h = $m.height\n        }\n        if ($w -lt 2 -or $h -lt 2) { throw '[screen_target] the target area is empty' }\n        [W]::Capture([int]$x, [int]$y, [int]$w, [int]$h, [string]$req.path)\n        Send @{ id = $id; ok = $true; x = $x; y = $y; width = $w; height = $h; scale = [W]::Scale(); title = $matched; hwnd = [int64]$hwnd }\n      }\n      'a11y' {\n        $els = Get-Controls ([int64]$req.hwnd) ([int]$req.budget) ([int]$req.max)\n        Send @{ id = $id; ok = $true; elements = @($els) }\n      }\n      'click' { [W]::Click([int]$req.x, [int]$req.y, [int]$req.button, [int]$req.count); Send @{ id = $id; ok = $true } }\n      'move' { [W]::MoveTo([int]$req.x, [int]$req.y); Send @{ id = $id; ok = $true } }\n      'type' { [W]::TypeText((B64 $req.textB64)); Send @{ id = $id; ok = $true } }\n      'keys' { $vks = [int[]]@($req.vks); [W]::KeyChord($vks); Send @{ id = $id; ok = $true } }\n      'wheel' { [W]::Wheel([int]$req.dx, [int]$req.dy); Send @{ id = $id; ok = $true } }\n      'focus' {\n        $ft = B64 $req.titleB64\n        $fh = [IntPtr]::Zero\n        $fm = [W]::FindWindow($ft, [ref]$fh)\n        $did = $false\n        if (-not [string]::IsNullOrEmpty($fm)) { $did = [W]::Focus($fh) }\n        Send @{ id = $id; ok = $true; focused = $did; title = $fm }\n      }\n      'foreground' { Send @{ id = $id; ok = $true; title = [W]::ForegroundTitle() } }\n      'cursor' {\n        [int]$cx = 0; [int]$cy = 0; [bool]$esc = $false\n        [W]::Cursor([ref]$cx, [ref]$cy, [ref]$esc)\n        Send @{ id = $id; ok = $true; x = $cx; y = $cy; esc = $esc }\n      }\n      default { throw \"unknown worker command\" }\n    }\n  } catch {\n    Send @{ id = $id; ok = $false; error = [string]$_.Exception.Message }\n  }\n}\n";
+const WIN_WORKER_SOURCE = "$ErrorActionPreference = 'Stop'\n$utf8 = New-Object System.Text.UTF8Encoding($false)\n[Console]::OutputEncoding = $utf8\n[Console]::InputEncoding = $utf8\n$csharp = @'\nusing System;\nusing System.Collections.Generic;\nusing System.Drawing;\nusing System.Drawing.Imaging;\nusing System.IO;\nusing System.Runtime.InteropServices;\nusing System.Text;\nusing System.Threading;\n\npublic static class W {\n  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }\n  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }\n  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }\n  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }\n  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }\n  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }\n  delegate bool EnumProc(IntPtr h, IntPtr l);\n\n  [DllImport(\"user32.dll\")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);\n  [DllImport(\"user32.dll\")] static extern bool SetProcessDPIAware();\n  [DllImport(\"user32.dll\")] static extern uint GetDpiForSystem();\n  [DllImport(\"user32.dll\")] static extern bool EnumWindows(EnumProc p, IntPtr l);\n  [DllImport(\"user32.dll\")] static extern bool IsWindowVisible(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool IsIconic(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool GetWindowRect(IntPtr h, out RECT r);\n  [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);\n  [DllImport(\"user32.dll\")] static extern IntPtr GetForegroundWindow();\n  [DllImport(\"user32.dll\")] static extern bool SetForegroundWindow(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool ShowWindow(IntPtr h, int c);\n  [DllImport(\"user32.dll\")] static extern bool SetCursorPos(int x, int y);\n  [DllImport(\"user32.dll\")] static extern bool GetCursorPos(out POINT p);\n  [DllImport(\"user32.dll\")] static extern short GetAsyncKeyState(int vk);\n  [DllImport(\"user32.dll\")] static extern uint SendInput(uint n, INPUT[] i, int size);\n  [DllImport(\"dwmapi.dll\")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);\n\n  static string needle;\n  static IntPtr found;\n  static string foundTitle;\n  static EnumProc cb = new EnumProc(Collect);\n\n  public static void Init() {\n    try {\n      if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();\n    } catch (Exception) {\n      try { SetProcessDPIAware(); } catch (Exception) { }\n    }\n  }\n\n  public static double Scale() {\n    try { return GetDpiForSystem() / 96.0; } catch (Exception) { return 1.0; }\n  }\n\n  static string TitleOf(IntPtr h) {\n    StringBuilder sb = new StringBuilder(512);\n    GetWindowText(h, sb, 512);\n    return sb.ToString();\n  }\n\n  static bool Usable(IntPtr h, string sub, out string title) {\n    title = null;\n    if (!IsWindowVisible(h) || IsIconic(h)) return false;\n    string t = TitleOf(h);\n    if (t.Length == 0) return false;\n    if (t.IndexOf(sub, StringComparison.OrdinalIgnoreCase) < 0) return false;\n    RECT r;\n    if (!GetWindowRect(h, out r) || r.Right - r.Left < 2 || r.Bottom - r.Top < 2) return false;\n    title = t;\n    return true;\n  }\n\n  static bool Collect(IntPtr h, IntPtr l) {\n    string t;\n    if (Usable(h, needle, out t)) { found = h; foundTitle = t; return false; }\n    return true;\n  }\n\n  public static string FindWindow(string sub, out IntPtr hwnd) {\n    needle = sub; found = IntPtr.Zero; foundTitle = null;\n    string t;\n    IntPtr fg = GetForegroundWindow();\n    if (fg != IntPtr.Zero && Usable(fg, sub, out t)) { hwnd = fg; return t; }\n    EnumWindows(cb, IntPtr.Zero);\n    hwnd = found;\n    return foundTitle;\n  }\n\n  public static bool FrameRect(IntPtr h, out int l, out int t, out int r, out int b) {\n    RECT rc = new RECT();\n    int hr = -1;\n    try { hr = DwmGetWindowAttribute(h, 9, out rc, Marshal.SizeOf(typeof(RECT))); } catch (Exception) { hr = -1; }\n    if (hr != 0) {\n      if (!GetWindowRect(h, out rc)) { l = 0; t = 0; r = 0; b = 0; return false; }\n    }\n    l = rc.Left; t = rc.Top; r = rc.Right; b = rc.Bottom;\n    return true;\n  }\n\n  public static long ForegroundHandle() { return GetForegroundWindow().ToInt64(); }\n\n  public static string ForegroundTitle() {\n    IntPtr h = GetForegroundWindow();\n    return h == IntPtr.Zero ? \"\" : TitleOf(h);\n  }\n\n  public static bool Focus(IntPtr h) {\n    if (IsIconic(h)) ShowWindow(h, 9);\n    return SetForegroundWindow(h);\n  }\n\n  public static void Capture(int x, int y, int w, int h, string path) {\n    using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {\n      using (Graphics g = Graphics.FromImage(bmp)) {\n        g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);\n      }\n      BitmapData d = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);\n      try {\n        int stride = Math.Abs(d.Stride);\n        byte[] buf = new byte[stride * h];\n        Marshal.Copy(d.Scan0, buf, 0, buf.Length);\n        using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write)) {\n          fs.Write(BitConverter.GetBytes(w), 0, 4);\n          fs.Write(BitConverter.GetBytes(h), 0, 4);\n          fs.Write(BitConverter.GetBytes(stride), 0, 4);\n          fs.Write(buf, 0, buf.Length);\n        }\n      } finally { bmp.UnlockBits(d); }\n    }\n  }\n\n  static void Send(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }\n\n  static INPUT Mouse(uint flags, uint data) {\n    INPUT i = new INPUT();\n    i.type = 0;\n    i.u.mi.dwFlags = flags;\n    i.u.mi.mouseData = data;\n    return i;\n  }\n\n  static INPUT Key(ushort vk, ushort scan, uint flags) {\n    INPUT i = new INPUT();\n    i.type = 1;\n    i.u.ki.wVk = vk;\n    i.u.ki.wScan = scan;\n    i.u.ki.dwFlags = flags;\n    return i;\n  }\n\n  static bool Extended(int vk) {\n    return vk == 0x21 || vk == 0x22 || vk == 0x23 || vk == 0x24 || (vk >= 0x25 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C;\n  }\n\n  public static void MoveTo(int x, int y) { SetCursorPos(x, y); }\n\n  public static void Click(int x, int y, int button, int count) {\n    SetCursorPos(x, y);\n    Thread.Sleep(30);\n    uint down = button == 2 ? 0x0008u : 0x0002u;\n    uint up = button == 2 ? 0x0010u : 0x0004u;\n    for (int i = 0; i < count; i++) {\n      Send(new INPUT[] { Mouse(down, 0), Mouse(up, 0) });\n      if (i + 1 < count) Thread.Sleep(40);\n    }\n  }\n\n  public static void Wheel(int dx, int dy) {\n    if (dy != 0) Send(new INPUT[] { Mouse(0x0800u, unchecked((uint)dy)) });\n    if (dx != 0) Send(new INPUT[] { Mouse(0x1000u, unchecked((uint)dx)) });\n  }\n\n  public static void KeyChord(int[] vks) {\n    List<INPUT> list = new List<INPUT>();\n    for (int i = 0; i < vks.Length; i++) list.Add(Key((ushort)vks[i], 0, Extended(vks[i]) ? 1u : 0u));\n    for (int i = vks.Length - 1; i >= 0; i--) list.Add(Key((ushort)vks[i], 0, Extended(vks[i]) ? 3u : 2u));\n    Send(list.ToArray());\n  }\n\n  public static void TypeText(string s) {\n    int n = 0;\n    foreach (char c in s) {\n      if (c == '\\r') continue;\n      if (c == '\\n') { KeyChord(new int[] { 0x0D }); continue; }\n      if (c == '\\t') { KeyChord(new int[] { 0x09 }); continue; }\n      Send(new INPUT[] { Key(0, c, 4u), Key(0, c, 6u) });\n      n++;\n      if ((n & 31) == 0) Thread.Sleep(5);\n    }\n  }\n\n  public static void Cursor(out int x, out int y, out bool esc) {\n    POINT p;\n    GetCursorPos(out p);\n    x = p.X; y = p.Y;\n    esc = (GetAsyncKeyState(0x1B) & 0x8000) != 0;\n  }\n}\n'@\nAdd-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition $csharp\n$ocrCsharp = @'\nusing System;\nusing System.IO;\nusing System.Drawing;\nusing System.Drawing.Imaging;\nusing System.Reflection;\nusing System.Text;\nusing System.Threading.Tasks;\n\npublic static class OcrW {\n  static Type engineType;\n  static Type langType;\n  static bool available = false;\n  static string error = \"\";\n  public static bool Available { get { return available; } }\n  public static string Error { get { return error; } }\n\n  public static void Init() {\n    try {\n      engineType = System.Activation.GetClassType(\"Windows.Media.Ocr.OcrEngine\");\n      langType = System.Activation.GetClassType(\"Windows.Globalization.Language\");\n      if (engineType == null) { available = false; error = \"the Windows.Media.Ocr type is not exposed by this host\"; return; }\n      object engine = CreateEngine();\n      available = engine != null;\n      if (!available) error = \"no OCR language pack is installed\";\n    } catch (Exception ex) { available = false; error = \"ocr init failed: \" + ex.Message; }\n  }\n\n  static object CreateEngine() {\n    try {\n      MethodInfo m = engineType.GetMethod(\"TryCreateFromUserProfile\");\n      if (m != null) { object e = m.Invoke(null, null); if (e != null) return e; }\n    } catch { }\n    MethodInfo m2 = engineType.GetMethod(\"TryCreateFromLanguage\");\n    if (m2 == null) return null;\n    object[] names = new object[] { null, \"en-US\", \"en\" };\n    foreach (object name in names) {\n      try {\n        object lang = name == null ? null : Activator.CreateInstance(langType, name);\n        object e = m2.Invoke(null, new object[] { lang });\n        if (e != null) return e;\n      } catch { }\n    }\n    return null;\n  }\n\n  class Awaiter {\n    TaskCompletionSource<object> tcs;\n    PropertyInfo statusProp;\n    EventInfo ev;\n    public Awaiter(object a, TaskCompletionSource<object> t) { statusProp = a.GetType().GetProperty(\"Status\"); ev = a.GetType().GetEvent(\"Completed\"); tcs = t; }\n    public void Handle(object s) {\n      int st = (int)statusProp.GetValue(s);\n      if (st == 2) {\n        try { tcs.TrySetResult(s.GetType().GetMethod(\"GetResults\").Invoke(s)); }\n        catch (Exception ex) { tcs.TrySetException(ex.InnerException ?? ex); }\n      } else if (st == 4) {\n        object err = null;\n        try { err = s.GetType().GetMethod(\"GetError\").Invoke(s, null); } catch { }\n        tcs.TrySetException(new Exception(\"async ocr failed: \" + (err ?? \"unknown\")));\n      } else if (st == 3) { tcs.TrySetCanceled(); }\n    }\n  }\n\n  static object Await(object asyncInfo) {\n    TaskCompletionSource<object> tcs = new TaskCompletionSource<object>();\n    Awaiter aw = new Awaiter(asyncInfo, tcs);\n    Delegate handler = Delegate.CreateDelegate(aw.ev.EventHandlerType, aw, \"Handle\");\n    aw.ev.AddEventHandler(asyncInfo, handler);\n    int st0 = (int)aw.statusProp.GetValue(asyncInfo);\n    if (st0 == 2) { tcs.TrySetResult(asyncInfo.GetType().GetMethod(\"GetResults\").Invoke(asyncInfo)); aw.ev.RemoveEventHandler(asyncInfo, handler); }\n    else if (st0 == 4) { tcs.TrySetException(new Exception(\"async ocr failed\")); aw.ev.RemoveEventHandler(asyncInfo, handler); }\n    else if (st0 == 3) { tcs.TrySetCanceled(); aw.ev.RemoveEventHandler(asyncInfo, handler); }\n    tcs.Task.Wait();\n    if (tcs.Task.IsFaulted) throw tcs.Task.Exception;\n    return tcs.Task.Result;\n  }\n\n  static string JStr(string s) {\n    char dq = (char)34;\n    char bs = (char)92;\n    StringBuilder sb = new StringBuilder();\n    sb.Append(dq);\n    foreach (char ch in s) {\n      if (ch == dq) sb.Append(bs).Append(dq);\n      else if (ch == bs) sb.Append(bs).Append(bs);\n      else if (ch < 32) sb.Append(bs).Append(\"u\").Append(((int)ch).ToString(\"x4\"));\n      else sb.Append(ch);\n    }\n    sb.Append(dq);\n    return sb.ToString();\n  }\n\n  public static string Run(int x, int y, int w, int h, int maxLines) {\n    if (!available) throw new Exception(error);\n    Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);\n    using (Graphics g = Graphics.FromImage(bmp)) {\n      g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);\n    }\n    MemoryStream ms = new MemoryStream();\n    bmp.Save(ms, ImageFormat.Png);\n    bmp.Dispose();\n    byte[] bytes = ms.ToArray();\n    Type streamType = System.Activation.GetClassType(\"Windows.Storage.Streams.InMemoryRandomAccessStream\");\n    object stream = System.Activation.ActivateInstance(\"Windows.Storage.Streams.InMemoryRandomAccessStream\");\n    streamType.GetMethod(\"WriteBytes\").Invoke(stream, new object[] { bytes });\n    streamType.GetMethod(\"Seek\").Invoke(stream, new object[] { 0L });\n    object engine = CreateEngine();\n    if (engine == null) throw new Exception(error);\n    object op = engineType.GetMethod(\"RecognizeAsync\").Invoke(engine, new object[] { stream });\n    object result = Await(op);\n    object lines = result.GetType().GetProperty(\"Lines\").GetValue(result);\n    StringBuilder sb = new StringBuilder();\n    int n = 0;\n    foreach (object lineObj in (System.Collections.IList)lines) {\n      if (n >= maxLines) break;\n      string t = ((string)lineObj.GetType().GetProperty(\"Text\").GetValue(lineObj) ?? \"\").Trim();\n      if (t.Length == 0) continue;\n      object rect = lineObj.GetType().GetProperty(\"BoundingBox\").GetValue(lineObj);\n      int rx = (int)(float)rect.GetType().GetProperty(\"X\").GetValue(rect);\n      int ry = (int)(float)rect.GetType().GetProperty(\"Y\").GetValue(rect);\n      int rw = (int)(float)rect.GetType().GetProperty(\"Width\").GetValue(rect);\n      int rh = (int)(float)rect.GetType().GetProperty(\"Height\").GetValue(rect);\n      float conf = (float)(double)lineObj.GetType().GetProperty(\"Confidence\").GetValue(lineObj);\n      if (n > 0) sb.Append(\",\");\n      sb.Append(\"{\\\"x\\\":\").Append(rx + x)\n       .Append(\",\\\"y\\\":\").Append(ry + y)\n       .Append(\",\\\"w\\\":\").Append(rw)\n       .Append(\",\\\"h\\\":\").Append(rh)\n       .Append(\",\\\"c\\\":\").Append((int)(conf * 100))\n       .Append(\",\\\"t\\\":\").Append(JStr(t));\n      n++;\n    }\n    return \"[\" + sb.ToString() + \"]\";\n  }\n}\n'@\n$ocr = $false\n$ocrError = ''\n$ocrCsPath = Join-Path $env:TEMP ('venira-ocr-' + $PID + '.cs')\nSet-Content -Path $ocrCsPath -Value $ocrCsharp -Encoding ASCII\n$ocrHelper = @'\nparam([string]$csPath, [string]$x, [string]$y, [string]$w, [string]$h, [string]$max)\n$ErrorActionPreference = \"Stop\"\ntry {\n  Add-Type -ReferencedAssemblies \"System\",\"System.Core\",\"System.Runtime\",\"System.Drawing\" -LiteralPath $csPath\n  [OcrW]::Init()\n  if ([OcrW]::Available) {\n    Write-Output (\"available \" + ([OcrW]::Run([int]$x, [int]$y, [int]$w, [int]$h, [int]$max)))\n  } else {\n    Write-Output (\"unavailable \" + [OcrW]::Error)\n  }\n} catch {\n  Write-Output (\"unavailable \" + $_.Exception.Message)\n}\n'@\nfunction Run-Ocr {\n  param([int]$x, [int]$y, [int]$w, [int]$h, [int]$max)\n  $script = Join-Path $env:TEMP ('venira-ocr-' + [guid]::NewGuid().ToString('N') + '.ps1')\n  $result = Join-Path $env:TEMP ('venira-ocr-' + [guid]::NewGuid().ToString('N') + '.txt')\n  Set-Content -Path $script -Value $ocrHelper -Encoding ASCII\n  $proc = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$script,$ocrCsPath,$x,$y,$w,$h,$max) -PassThru -WindowStyle Hidden -RedirectStandardOutput $result\n  $sw = [Diagnostics.Stopwatch]::StartNew()\n  while (-not $proc.HasExited -and $sw.ElapsedMilliseconds -lt 25000) { Start-Sleep -Milliseconds 300 }\n  if (-not $proc.HasExited) { try { $proc.Kill() } catch { } }\n  $out = ''\n  if (Test-Path $result) { $out = (Get-Content $result -Raw).Trim() }\n  Remove-Item $script, $result -ErrorAction SilentlyContinue\n  return $out\n}\n[W]::Init()\nAdd-Type -AssemblyName System.Windows.Forms\nAdd-Type -AssemblyName System.Drawing\n$uia = $true\ntry { Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes } catch { $uia = $false }\n\nfunction Send($obj) {\n  [Console]::Out.WriteLine((ConvertTo-Json -InputObject $obj -Compress -Depth 5))\n  [Console]::Out.Flush()\n}\nfunction B64([string]$s) {\n  if ([string]::IsNullOrEmpty($s)) { return '' }\n  return $utf8.GetString([Convert]::FromBase64String($s))\n}\nfunction Get-Monitors {\n  $all = @([System.Windows.Forms.Screen]::AllScreens)\n  $ordered = @($all | Where-Object { $_.Primary }) + @($all | Where-Object { -not $_.Primary })\n  $list = @()\n  $i = 0\n  foreach ($s in $ordered) {\n    $list += ,@{ index = $i; x = $s.Bounds.X; y = $s.Bounds.Y; width = $s.Bounds.Width; height = $s.Bounds.Height; primary = [bool]$s.Primary }\n    $i++\n  }\n  return ,$list\n}\nfunction Get-Controls([int64]$hwnd, [int]$budget, [int]$max) {\n  if (-not $uia) { throw '[screen_unsupported] UI Automation is not available on this host' }\n  $sw = [Diagnostics.Stopwatch]::StartNew()\n  if ($hwnd -eq 0) { $hwnd = [W]::ForegroundHandle() }\n  if ($hwnd -eq 0) { return @() }\n  $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)\n  $ct = [System.Windows.Automation.ControlType]\n  $prop = [System.Windows.Automation.AutomationElement]::ControlTypeProperty\n  $types = @($ct::Button, $ct::CheckBox, $ct::ComboBox, $ct::Edit, $ct::Hyperlink, $ct::ListItem, $ct::MenuItem, $ct::RadioButton, $ct::Slider, $ct::Spinner, $ct::SplitButton, $ct::TabItem, $ct::TreeItem, $ct::DataItem)\n  $conds = @()\n  foreach ($t in $types) { $conds += New-Object System.Windows.Automation.PropertyCondition($prop, $t) }\n  $anyType = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conds)\n  $visible = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)\n  $enabled = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true)\n  $cond = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($anyType, $visible, $enabled))\n  $cr = New-Object System.Windows.Automation.CacheRequest\n  $cr.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::NameProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::ControlTypeProperty)\n  $scope = $cr.Activate()\n  try { $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) } finally { $scope.Dispose() }\n  $out = New-Object System.Collections.ArrayList\n  foreach ($e in $nodes) {\n    if ($sw.ElapsedMilliseconds -gt $budget) { break }\n    try {\n      $r = $e.Cached.BoundingRectangle\n      if ($r.IsEmpty -or $r.Width -lt 4 -or $r.Height -lt 4) { continue }\n      $role = ([string]$e.Cached.ControlType.ProgrammaticName).Replace('ControlType.', '')\n      [void]$out.Add(@{ x1 = [int]$r.Left; y1 = [int]$r.Top; x2 = [int]$r.Right; y2 = [int]$r.Bottom; name = [string]$e.Cached.Name; role = $role })\n    } catch { continue }\n    if ($out.Count -ge $max) { break }\n  }\n  return ,$out\n}\n\nSend @{ ready = $true; scale = [W]::Scale(); uia = $uia; ocr = $ocr; ocr_error = $ocrError }\nwhile ($true) {\n  $line = [Console]::In.ReadLine()\n  if ($null -eq $line) { break }\n  if ($line.Trim().Length -eq 0) { continue }\n  $id = 0\n  try {\n    $req = $line | ConvertFrom-Json\n    $id = [int]$req.id\n    switch ($req.cmd) {\n      'ping' { Send @{ id = $id; ok = $true; scale = [W]::Scale(); monitors = (Get-Monitors) } }\n      'capture' {\n        $title = B64 $req.titleB64\n        $hwnd = [IntPtr]::Zero\n        $matched = $null\n        $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n        if ($title.Length -gt 0) {\n          $matched = [W]::FindWindow($title, [ref]$hwnd)\n          if ([string]::IsNullOrEmpty($matched)) { throw '[screen_target] no visible window has a title containing that text' }\n          [int]$l = 0; [int]$t = 0; [int]$r = 0; [int]$b = 0\n          [void][W]::FrameRect($hwnd, [ref]$l, [ref]$t, [ref]$r, [ref]$b)\n          $x = [Math]::Max($l, $vs.Left); $y = [Math]::Max($t, $vs.Top)\n          $w = [Math]::Min($r, $vs.Right) - $x; $h = [Math]::Min($b, $vs.Bottom) - $y\n        } else {\n          $mons = Get-Monitors\n          $idx = [int]$req.monitor\n          if ($idx -lt 0 -or $idx -ge $mons.Count) { throw \"[screen_target] monitor index $idx does not exist (found $($mons.Count))\" }\n          $m = $mons[$idx]\n          $x = $m.x; $y = $m.y; $w = $m.width; $h = $m.height\n        }\n        if ($w -lt 2 -or $h -lt 2) { throw '[screen_target] the target area is empty' }\n        [W]::Capture([int]$x, [int]$y, [int]$w, [int]$h, [string]$req.path)\n        Send @{ id = $id; ok = $true; x = $x; y = $y; width = $w; height = $h; scale = [W]::Scale(); title = $matched; hwnd = [int64]$hwnd }\n      }\n      'a11y' {\n        $els = Get-Controls ([int64]$req.hwnd) ([int]$req.budget) ([int]$req.max)\n        Send @{ id = $id; ok = $true; elements = @($els) }\n      }\n      'ocr' {\n        $out = Run-Ocr ([int]$req.x) ([int]$req.y) ([int]$req.w) ([int]$req.h) ([int]$req.max)\n        if ($out.StartsWith('available ')) {\n          $json = $out.Substring(10)\n          $lines = $json | ConvertFrom-Json\n          Send @{ id = $id; ok = $true; lines = @($lines) }\n        } else {\n          Send @{ id = $id; ok = $false; error = ('ocr_unavailable: ' + ($out -replace '^unavailable ', '')) }\n        }\n      }\n      'click' { [W]::Click([int]$req.x, [int]$req.y, [int]$req.button, [int]$req.count); Send @{ id = $id; ok = $true } }\n      'move' { [W]::MoveTo([int]$req.x, [int]$req.y); Send @{ id = $id; ok = $true } }\n      'type' { [W]::TypeText((B64 $req.textB64)); Send @{ id = $id; ok = $true } }\n      'keys' { $vks = [int[]]@($req.vks); [W]::KeyChord($vks); Send @{ id = $id; ok = $true } }\n      'wheel' { [W]::Wheel([int]$req.dx, [int]$req.dy); Send @{ id = $id; ok = $true } }\n      'focus' {\n        $ft = B64 $req.titleB64\n        $fh = [IntPtr]::Zero\n        $fm = [W]::FindWindow($ft, [ref]$fh)\n        $did = $false\n        if (-not [string]::IsNullOrEmpty($fm)) { $did = [W]::Focus($fh) }\n        Send @{ id = $id; ok = $true; focused = $did; title = $fm }\n      }\n      'foreground' { Send @{ id = $id; ok = $true; title = [W]::ForegroundTitle() } }\n      'cursor' {\n        [int]$cx = 0; [int]$cy = 0; [bool]$esc = $false\n        [W]::Cursor([ref]$cx, [ref]$cy, [ref]$esc)\n        Send @{ id = $id; ok = $true; x = $cx; y = $cy; esc = $esc }\n      }\n      default { throw \"unknown worker command\" }\n    }\n  } catch {\n    Send @{ id = $id; ok = $false; error = [string]$_.Exception.Message }\n  }\n}";
+
+
 
 const WIN_VK: Record<string, number> = {
   ctrl: 0x11, shift: 0x10, alt: 0x12, meta: 0x5b, enter: 0x0d, escape: 0x1b, tab: 0x09, space: 0x20, backspace: 0x08, delete: 0x2e, insert: 0x2d,
@@ -1200,6 +1225,8 @@ class WindowsBackend implements ScreenBackend {
   private errTail = "";
   private readonly scriptFile = path.join(os.tmpdir(), "venira-screen-" + process.pid + ".ps1");
   private readonly rawFile = path.join(os.tmpdir(), "venira-screen-" + process.pid + ".raw");
+  private ocrReady = false;
+  private ocrError = "";
 
   private startWorker(): Promise<void> {
     return new Promise<void>((resolve, reject) => {
@@ -1244,6 +1271,8 @@ class WindowsBackend implements ScreenBackend {
               if (msg.ready) {
                 clearTimeout(readyTimer);
                 this.ready = true;
+                this.ocrReady = msg.ocr === true;
+                this.ocrError = typeof msg.ocr_error === "string" ? msg.ocr_error : "";
                 resolve();
               } else if (typeof msg.id === "number") {
                 const waiter = this.pending.get(msg.id);
@@ -1371,6 +1400,28 @@ class WindowsBackend implements ScreenBackend {
       label: typeof e.name === "string" && e.name.trim() ? e.name.replace(/\s+/g, " ").trim().slice(0, 40) : undefined,
       role: typeof e.role === "string" ? e.role : undefined,
       source: "a11y" as const,
+    }));
+  }
+  private ocrUnavailable = false;
+  async ocr(x: number, y: number, w: number, h: number, maxLines: number): Promise<OcrLine[]> {
+    // The worker probes the host on the first call and memoizes the answer, so hosts without a
+    // WinRT bridge (or without OCR language packs) fail fast after the first attempt.
+    if (this.ocrUnavailable) {
+      throw new Error("[screen_ocr_unavailable] Windows.Media.Ocr is not available on this host: " + (this.ocrError || "already probed"));
+    }
+    const reply = await this.request("ocr", { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h), max: maxLines }, 30000).catch((error) => {
+      const message = String((error as Error).message || error);
+      if (message.includes("ocr_unavailable")) {
+        this.ocrUnavailable = true;
+        this.ocrError = message.replace("ocr_unavailable: ", "").slice(0, 120);
+      }
+      throw error;
+    });
+    const list = Array.isArray(reply.lines) ? (reply.lines as Array<Record<string, unknown>>) : [];
+    return list.map((l) => ({
+      box: [Number(l.x), Number(l.y), Number(l.x) + Number(l.w), Number(l.y) + Number(l.h)] as [number, number, number, number],
+      text: String(l.t ?? ""),
+      confidence: typeof l.c === "number" ? l.c / 100 : 0,
     }));
   }
 
@@ -2016,6 +2067,40 @@ function failedScan(message: string, started: number, extra: Partial<VisionScanR
 }
 
 /** Clip boxes to the region, drop specks and the window-sized background frame. */
+/** Stable identity of an element across captures: label+role when named, geometry otherwise. */
+export function elementKey(el: UIElement): string {
+  return el.label ? (el.role ?? "") + " " + el.label : "box:" + el.box.join(",").slice(0, 80);
+}
+
+/**
+ * Delta between two element lists of the same target: added / changed / removed.
+ * "changed" = same identity, moved or resized more than 2px (progress bars, scrolling rows).
+ */
+export function computeElementDiff(prev: UIElement[], curr: UIElement[]): { added: UIElement[]; changed: UIElement[]; removed: UIElement[] } {
+  const prevKeys = new Map<string, UIElement>();
+  for (const el of prev) prevKeys.set(elementKey(el), el);
+  const currKeys = new Set<string>();
+  const added: UIElement[] = [];
+  const changed: UIElement[] = [];
+  for (const el of curr) {
+    const key = elementKey(el);
+    currKeys.add(key);
+    const old = prevKeys.get(key);
+    if (!old) {
+      added.push(el);
+      continue;
+    }
+    const moved =
+      Math.abs(old.box[0] - el.box[0]) > 2 ||
+      Math.abs(old.box[1] - el.box[1]) > 2 ||
+      Math.abs(old.box[2] - el.box[2]) > 2 ||
+      Math.abs(old.box[3] - el.box[3]) > 2;
+    if (moved) changed.push(el);
+  }
+  const removed: UIElement[] = [];
+  for (const [key, el] of prevKeys) if (!currKeys.has(key)) removed.push(el);
+  return { added, changed, removed };
+}
 function tidyBoxes(list: Detection[], width: number, height: number): Detection[] {
   const out: Detection[] = [];
   for (const d of list) {
@@ -2087,17 +2172,19 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
       backend: backend.name,
     };
     if (options.skipIfUnchanged && unchanged) {
+      const cached = Array.from(sessionState.lastElements.values());
       return {
         ok: true,
         ...base,
-        elements: Array.from(sessionState.lastElements.values()),
+        elements: options.diffElements ? [] : cached,
+        ...(options.diffElements ? { diff: { total: cached.length, added: [], changed: [], removed: [] } } : {}),
         detector: "none",
         elapsedMs: Date.now() - started,
         warnings: warnings.length ? warnings : undefined,
       };
     }
 
-    // 3) detection: accessibility tree first, edge detector as the fallback
+    // 3) detection: accessibility tree first, OCR fallback, edge detector last
     const wanted = options.detector ?? "auto";
     let detections: Detection[] = [];
     let detector: DetectorName = "none";
@@ -2107,9 +2194,25 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
         const local = raw.map((d) => ({ ...d, box: [d.box[0] - regionX, d.box[1] - regionY, d.box[2] - regionX, d.box[3] - regionY] as Box }));
         detections = suppressOverlaps(tidyBoxes(local, region.width, region.height), options.iouThreshold ?? DEFAULTS.iou);
         if (detections.length > 0) detector = "a11y";
-        else warnings.push("the accessibility tree returned no usable controls" + (wanted === "auto" ? "; using the edge detector." : "."));
+        else warnings.push("the accessibility tree returned no usable controls");
       } catch (error) {
-        warnings.push("accessibility query failed (" + messageOf(error).slice(0, 160) + ")" + (wanted === "auto" ? "; using the edge detector." : "."));
+        warnings.push("accessibility query failed (" + messageOf(error).slice(0, 160) + ")");
+      }
+    }
+    // OCR tier: UIA-blind screens (DirectX/Vulkan/games, or accessibility off) still yield text lines.
+    const ocrMode = options.ocrFallback ?? "auto";
+    if (ocrMode !== "off" && backend.ocr && (ocrMode === "on" || detections.length === 0)) {
+      try {
+        const lines = await backend.ocr(regionX, regionY, region.width, region.height, Math.min(maxElements, 100));
+        const ocrDets: Detection[] = lines
+          .filter((l) => l.text.length > 0 && l.box[2] - l.box[0] >= 4 && l.box[3] - l.box[1] >= 4)
+          .map((l) => ({ box: l.box.slice(0, 4) as Box, score: Math.max(0.5, l.confidence), label: l.text, role: "Text", source: "ocr" as const }));
+        if (ocrDets.length > 0) {
+          detections = detections.length === 0 ? ocrDets : suppressOverlaps([...detections, ...ocrDets], options.iouThreshold ?? DEFAULTS.iou);
+          detector = "ocr";
+        }
+      } catch (error) {
+        warnings.push("ocr fallback failed (" + messageOf(error).slice(0, 120) + ")");
       }
     }
     if (detections.length === 0 && (wanted === "auto" || wanted === "edges")) {
@@ -2122,16 +2225,40 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
         region.width,
         region.height,
       );
-      detector = "edges";
+      if (detections.length > 0) detector = "edges";
+      else if (detector === "none") warnings.push(wanted === "auto" ? "no controls, ocr text or edges were found on this screen" : "the detector found nothing");
     }
+
     const elements = numberElements(detections, maxElements, regionX, regionY);
     sessionState.lastElements = new Map(elements.map((e) => [e.id, e]));
 
-    // 4) marked-up image
+    // 3b) element diff against the previous capture of this target
+    let diff:
+      | { total: number; added: UIElement[]; changed: UIElement[]; removed: UIElement[] }
+      | undefined = undefined;
+    let diffBaseline = false;
+    const diffKey = options.windowTitle || "monitor:" + (options.monitorIndex ?? 0);
+    if (options.diffElements) {
+      const baseline = sessionState.diffBaselines.get(diffKey);
+      if (baseline && baseline.length > 0) {
+        const delta = computeElementDiff(baseline, elements);
+        diff = { total: elements.length, added: delta.added, changed: delta.changed, removed: delta.removed };
+      } else {
+        diffBaseline = true;
+      }
+      sessionState.diffBaselines.set(diffKey, elements);
+      if (sessionState.diffBaselines.size > 8) {
+        // evict the oldest (Maps preserve insertion order)
+        const oldest = sessionState.diffBaselines.keys().next().value;
+        if (oldest !== undefined) sessionState.diffBaselines.delete(oldest);
+      }
+    }
+
+    // 4) marked-up image (skipped for internal no-image polls)
     const local = elements.map((e) => ({ ...e, box: [e.box[0] - regionX, e.box[1] - regionY, e.box[2] - regionX, e.box[3] - regionY] as Box }));
     const maxW = clampInt(options.maxOutputWidth ?? DEFAULTS.outW, 160, 4096);
     const outW = box ? Math.min(maxW, region.width * 2) : Math.min(maxW, region.width);
-    const rendered = renderMarked(region, local, {
+    const rendered = options.noImage ? null : renderMarked(region, local, {
       outW,
       quality: clampInt(options.jpegQuality ?? DEFAULTS.quality, 10, 100),
       gridStep: options.gridStep ?? 0,
@@ -2141,12 +2268,18 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
     return {
       ok: true,
       ...base,
-      elements,
+      elements: diff ? [] : elements,
+      ...(diff ? { diff } : {}),
+      ...(diffBaseline ? { diff_baseline: true } : {}),
       detector,
-      imageBase64: rendered.data.toString("base64"),
-      imageMimeType: rendered.mime,
-      imageWidth: outW,
-      imageHeight: Math.round(region.height * (outW / region.width)),
+      ...(rendered
+        ? {
+            imageBase64: rendered.data.toString("base64"),
+            imageMimeType: rendered.mime,
+            imageWidth: outW,
+            imageHeight: Math.round(region.height * (outW / region.width)),
+          }
+        : {}),
       elapsedMs: Date.now() - started,
       warnings: warnings.length ? warnings : undefined,
     };
@@ -2184,6 +2317,49 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
         await sleep(ms);
         reports.push({ type: "wait", detail: ms + " ms" });
         continue;
+      }
+      if (action.type === "wait_for") {
+        const needle = String(action.label ?? "").trim().toLowerCase();
+        if (needle.length === 0) return fail("[screen_bad_wait] wait_for needs a non-empty label.");
+        const timeout = clampInt(Number(action.timeout_ms) || 10000, 500, 60000);
+        const pollMs = clampInt(Number(action.poll_ms) || 500, 100, 5000);
+        const deadline = Date.now() + timeout;
+        let lastScan: VisionScanResult | null = null;
+        let matched: number | null = null;
+        for (;;) {
+          lastScan = await inspectScreenUI({
+            windowTitle: options.windowTitle,
+            monitorIndex: options.monitorIndex,
+            maxElements: 400,
+            noImage: true,
+            diffElements: false,
+            ocrFallback: "auto",
+          });
+          if (lastScan.ok) {
+            for (const el of lastScan.elements) {
+              if (el.label && el.label.toLowerCase().includes(needle)) { matched = el.id; break; }
+            }
+          }
+          if (matched !== null) break;
+          const now = Date.now();
+          if (now >= deadline) break;
+          if (backend.interrupted) {
+            const reason = await backend.interrupted(null).catch(() => null);
+            if (reason) return fail("[screen_interrupted] wait_for stopped: " + reason + ".");
+          }
+          await sleep(Math.min(pollMs, Math.max(50, deadline - now)));
+        }
+        if (matched !== null) {
+          reports.push({ type: "wait_for", detail: "matched element " + matched + " (" + needle + ")" });
+
+          continue;
+        }
+        const last = lastScan && lastScan.ok ? lastScan : null;
+        return {
+          ...failedScan('[screen_wait_timeout] no element whose label contains "' + action.label + '" appeared within ' + timeout + ' ms', started, { actions: reports, warnings: warnings.length ? warnings : undefined }),
+
+          ...(last ? { elements: last.elements, detector: last.detector, backend: last.backend, diffPercent: last.diffPercent } : {}),
+        };
       }
       if (i > 0 && backend.interrupted) {
         const reason = await backend.interrupted(cursor);
@@ -2276,6 +2452,27 @@ function pointFor(elementId: number | undefined, x: number | undefined, y: numbe
   throw new Error("[screen_bad_target] give an elementId, or both x and y.");
 }
 
+/** One element in agent-facing JSON: id, click point, box, optional label/role. */
+function visionItem(e: UIElement): Record<string, unknown> {
+  return {
+    id: e.id,
+    click_at: e.center,
+    box: e.box,
+    ...(e.label ? { label: e.label } : {}),
+    ...(e.role ? { role: e.role } : {}),
+    ...(e.source === "ocr" ? { text_source: "ocr" } : {}),
+  };
+}
+
+/** A removed element: no live id, only what the model can still use to describe it. */
+function visionRemovedItem(e: UIElement): Record<string, unknown> {
+  return {
+    box: e.box,
+    ...(e.label ? { label: e.label } : {}),
+    ...(e.role ? { role: e.role } : {}),
+  };
+}
+
 /** The compact JSON the agent reads: ids, click points and boxes, never the pixels. */
 export function toVisionMap(result: VisionScanResult): Record<string, unknown> {
   return {
@@ -2289,13 +2486,18 @@ export function toVisionMap(result: VisionScanResult): Record<string, unknown> {
     unchanged: result.unchanged,
     detector: result.detector,
     backend: result.backend,
-    elements: result.elements.map((e) => ({
-      id: e.id,
-      click_at: e.center,
-      box: e.box,
-      ...(e.label ? { label: e.label } : {}),
-      ...(e.role ? { role: e.role } : {}),
-    })),
+    ...(result.diff
+      ? {
+          diff: {
+            total: result.diff.total,
+            added: result.diff.added.map((e) => ({ ...visionItem(e), status: "added" })),
+            changed: result.diff.changed.map((e) => ({ ...visionItem(e), status: "changed" })),
+            removed: result.diff.removed.map((e) => ({ ...visionRemovedItem(e) })),
+          },
+        }
+      : {}),
+    ...(result.diff_baseline ? { diff_baseline: true } : {}),
+    elements: result.elements.map((e) => visionItem(e)),
     ...(result.warnings?.length ? { warnings: result.warnings } : {}),
   };
 }
@@ -2305,4 +2507,5 @@ export function resetScreenSession(): void {
   sessionState.lastGray = null;
   sessionState.lastElements = new Map<number, UIElement>();
   sessionState.lastScaleFactor = 1;
+  sessionState.diffBaselines.clear();
 }

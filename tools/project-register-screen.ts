@@ -88,12 +88,20 @@ const waitAction = z.object({
   ms: z.number().int().min(0).max(60000).describe("How long to wait, in milliseconds."),
 });
 
+const waitForAction = z.object({
+  type: z.literal("wait_for").describe("Poll until an element with this label text appears."),
+  label: z.string().min(1).max(200).describe("Case-insensitive substring of the element label, e.g. the dialog title you are waiting for."),
+  timeout_ms: z.number().int().min(500).max(60000).optional().describe("Give up after this long (default 10000)."),
+  poll_ms: z.number().int().min(100).max(5000).optional().describe("Capture interval while waiting (default 500)."),
+});
+
 const actionSchema = z.discriminatedUnion("type", [
   clickAction,
   typeAction,
   hotkeyAction,
   scrollAction,
   waitAction,
+  waitForAction,
 ]);
 
 /** Read one optional number out of the raw tool arguments. */
@@ -117,6 +125,9 @@ function captureOptionsFrom(args: Record<string, unknown>): CaptureOptions {
   if (typeof args.skip_if_unchanged === "boolean") options.skipIfUnchanged = args.skip_if_unchanged;
   if (typeof args.max_output_width === "number") options.maxOutputWidth = args.max_output_width;
   if (typeof args.jpeg_quality === "number") options.jpegQuality = args.jpeg_quality;
+  if (args.diff_elements === true) options.diffElements = true;
+  const ocr = args.ocr_fallback;
+  if (ocr === "auto" || ocr === "on" || ocr === "off") options.ocrFallback = ocr;
   return options;
 }
 
@@ -153,6 +164,13 @@ function actionsFrom(args: Record<string, unknown>): ActionCommand[] {
           type: "scroll",
           direction: String(item.direction ?? "down") as "up" | "down" | "left" | "right",
           amount: optionalNumber(item.amount),
+        };
+      case "wait_for":
+        return {
+          type: "wait_for",
+          label: String(item.label ?? ""),
+          timeout_ms: optionalNumber(item.timeout_ms),
+          poll_ms: optionalNumber(item.poll_ms),
         };
       default:
         return { type: "wait", ms: optionalNumber(item.ms) ?? 0 };
@@ -428,6 +446,13 @@ export function registerScreenTools(server: McpServer): void {
         include_image: flag01
           .optional()
           .describe("Attach the marked screenshot as an image block (default true). Set false for a text-only element map when you do not need to see the screen - far cheaper on repeated checks."),
+        diff_elements: flag01
+          .optional()
+          .describe("Return only the added/changed/removed elements against the previous capture of the same target, instead of the full list. First call is the baseline. Cuts the JSON size by 80-90% on moving UIs (progress bars, clocks)."),
+        ocr_fallback: z
+          .enum(["auto", "on", "off"])
+          .optional()
+          .describe("Windows.Media.Ocr text detection for UIA-blind screens: auto (default) runs it only when the accessibility tree found nothing, on always merges OCR lines, off disables it."),
         reason: reason_,
       },
     },

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import "./clean-env.js"; // must stay first: inherited VENIRA_* env would change the resolution table
 import { executeJs } from "../lib/js-executor.js";
 
 let n = 0;
@@ -94,10 +95,12 @@ try {
     `.then(m => console.log(JSON.stringify({ mode: m.JS_EXEC_MODE, allow: m.ALLOW_JS_EXEC, approval: m.JS_EXEC_APPROVAL, contained: m.JS_EXEC_CONTAINED })))` +
     `.catch(e => { console.log(JSON.stringify({ error: String(e && e.message || e) })); });`;
   function resolveMode(value: string | undefined, permissionMode?: string): Record<string, unknown> {
-    const env: NodeJS.ProcessEnv = { ...process.env, VENIRA_WORKSPACE: cwd };
-    delete env.VENIRA_JS_EXEC_MODE;
+    // Hermetic: drop every inherited VENIRA_* (VENIRA_TOOL_MODE=minimal leaked from a running
+    // server flips the "unset" default to semi-auto and breaks the two off checks).
+    const env: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("VENIRA_")) env[k] = v;
+    env.VENIRA_WORKSPACE = cwd;
     if (value !== undefined) env.VENIRA_JS_EXEC_MODE = value;
-    delete env.VENIRA_PERMISSION_MODE;
     if (permissionMode !== undefined) env.VENIRA_PERMISSION_MODE = permissionMode;
     const r = spawnSync(process.execPath, ["--import", "tsx", "-e", resolveScript], { cwd, env, encoding: "utf8", timeout: 60_000 });
     const lines = (r.stdout ?? "").trim().split(/\r?\n/);
