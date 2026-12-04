@@ -10,6 +10,8 @@ import {
   normalizeLabel,
   patternForRole,
   resetScreenSession,
+  runClick,
+  runType,
   seedScreenElements,
   targetKeyOf,
 } from "../tools/screenshot.js";
@@ -182,6 +184,68 @@ async function main(): Promise<void> {
       warnings,
     );
     assert.equal(error, null);
+  }
+
+
+  // --- stealth click and type: how a control is reached, and why it is not ------
+  {
+    type Call = { aid: string; pattern: string; value?: string; locator?: { x: number; y: number; name?: string; role?: string } };
+    const calls: Call[] = [];
+    let mouse = 0;
+    const acting = (applied: boolean): Backend =>
+      ({
+        name: "stub",
+        invoke: async (aid: string, pattern: string, value?: string, locator?: Call["locator"]) => {
+          calls.push({ aid, pattern, value, locator });
+          return applied;
+        },
+        mouse: async () => {
+          mouse++;
+        },
+      }) as unknown as Backend;
+
+    // with an automation id
+    assert.equal(await runClick(acting(true), { type: "click" }, [50, 15], button(), true), "stealth invoke");
+    assert.equal(calls[0].aid, "SaveButton");
+    assert.deepEqual(calls[0].locator, { x: 50, y: 15, name: "Save", role: "Button" });
+
+    // without one: found by position, said so in the report
+    const bare = button({ automationId: undefined });
+    assert.equal(await runClick(acting(true), { type: "click" }, [50, 15], bare, true), "stealth invoke by position");
+    assert.equal(calls[1].aid, "");
+
+    // a checkbox toggles, a menu item invokes
+    assert.equal(await runClick(acting(true), { type: "click" }, [0, 0], button({ role: "CheckBox" }), true), "stealth toggle");
+    assert.equal(await runClick(acting(true), { type: "click" }, [0, 0], button({ role: "MenuItem" }), true), "stealth invoke");
+
+    // the pattern was refused: the message names the missing AutomationId, not a missing pattern
+    await assert.rejects(runClick(acting(false), { type: "click" }, [50, 15], bare, true), (e: Error) => {
+      assert.ok(e.message.includes("[screen_stealth_unsupported]"));
+      assert.ok(e.message.includes("AutomationId"));
+      assert.ok(e.message.includes("stealth:\"off\""));
+      return true;
+    });
+    await assert.rejects(runClick(acting(false), { type: "click" }, [50, 15], button(), true), (e: Error) => e.message.includes("did not accept the invoke pattern"));
+
+    // a role with no click pattern, a double click and a click without an element
+    await assert.rejects(runClick(acting(true), { type: "click" }, [0, 0], button({ role: "Group" }), true), (e: Error) => e.message.includes("exposes no click pattern"));
+    await assert.rejects(runClick(acting(true), { type: "double_click" }, [0, 0], button(), true), (e: Error) => e.message.includes("needs the mouse"));
+    await assert.rejects(runClick(acting(true), { type: "click" }, [5, 5], undefined, true), (e: Error) => e.message.includes("no element id"));
+
+    // stealth off: the real mouse, never the pattern
+    const before = calls.length;
+    assert.equal(await runClick(acting(true), { type: "click" }, [5, 5], button(), false), "mouse");
+    assert.equal(mouse, 1);
+    assert.equal(calls.length, before);
+
+    // typing
+    const edit = button({ role: "Edit", label: "Search", automationId: undefined });
+    assert.equal(await runType(acting(true), { type: "type", text: "hi" }, edit, true), "stealth value by position");
+    assert.equal(calls[calls.length - 1].value, "hi");
+    assert.equal(await runType(acting(true), { type: "type", text: "hi" }, edit, false), null);
+    await assert.rejects(runType(acting(false), { type: "type", text: "hi" }, edit, true), (e: Error) => e.message.includes("AutomationId"));
+    await assert.rejects(runType(acting(true), { type: "type", text: "hi" }, button(), true), (e: Error) => e.message.includes("not a text field"));
+    await assert.rejects(runType(acting(true), { type: "type", text: "hi" }, undefined, true), (e: Error) => e.message.includes("no element id"));
   }
 
   resetScreenSession();

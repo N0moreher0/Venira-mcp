@@ -42,7 +42,7 @@ export const ERROR_CODE_HINTS: Record<string, string> = {
     "The window surface could not be rendered (Chromium and Electron do this). The desktop region was captured instead, so the window may be covered.",
   screen_act_failed: "The action could not be applied on this host; the action report names the path that was tried.",
   screen_stealth_unsupported:
-    "This control has no accessibility pattern, so it cannot be acted on without the mouse. Retry with stealth:\"off\".",
+    "Stealth could not reach this control through an accessibility pattern (a text field needs the value pattern, a click needs invoke/toggle/select). Retry with stealth:\"off\".",
   host_timeout: "The backend did not answer in time; check health, then retry once.",
   host_unavailable: "The backend is unavailable; it restarts on the next call. Retry once.",
   internal: "Unexpected error; check health and the server stderr log.",
@@ -133,7 +133,7 @@ export const ERROR_CODE_GUIDES: Record<string, { title: string; cause: string }>
   "screen_stealth_unsupported": {
     title: "The control cannot be acted on without the mouse",
     cause:
-      "Stealth mode only uses accessibility patterns, and this control exposes none (a canvas, a game surface or a custom-drawn control), so the chain stopped instead of moving the mouse.",
+      "Stealth mode only uses accessibility patterns. This control exposes none, is a role without one, or has no AutomationId and the lookup by position did not find the same control (Chromium, WinUI, a canvas or a custom-drawn control), so the chain stopped instead of moving the mouse. The error text names which.",
   },
   "already_configured": { title: "Credential is already configured", cause: "The provider credential is already stored, so the call would replace it; the user did not ask for that." },
   "already_exists": { title: "Target already exists", cause: "The path or the name is taken, so the create would overwrite something." },
