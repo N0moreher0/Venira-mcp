@@ -1,3 +1,11 @@
+## 2026-12-04 (chat 5): include_image param + E2E - XONG
+- Van de: anh screenshot (base64) mo i lan goi screen_inspect/screen_act ngon token context; TUI OpenCode hien base64 trong transcript (chi la display - model chi trai image tokens ~5K).
+- Da sua: them `include_image` (flag01, default true) vao screen_inspect + screen_act (tools/project-register-screen.ts). false -> chi co text part (JSON map), khong co image block. Runner: args.include_image !== false.
+- Docs: tools/project-docs.ts (about/out cua 2 tool), README.md (sec Screen tools + so byte minimal 10 621 -> 11 019), screenshot_tool.md, CHANGELOG.md Unreleased.
+- Budget: test:schema-budget --update -> minimal ceiling 10 621 -> 11 019 B (expert/default khong doi).
+- E2E: npm run build + check:source-shape + test:tool-schema (35/35) + test:schema-budget xanh. Probe dist that: include_image=false -> content parts: text only, image_included=false. verify: js-executor #18/#19 chi fail khi chay trong shell cua server VENIRA (env leak, mat trong memory chat 3) - clear env:VENIRA_* thi 34/34.
+- CAN LAM: commit + push; neu release thi bump version 4 noi (package.json, package-lock.json, server.json, lib/version.ts) + tag v6.2.0 (release.yml publish npm + zip + GHCR).
+
 ## 2026-12-04 (chat 4): minimal mode quang ba screen_inspect - XONG
 - Van de: o VENIRA_TOOL_MODE=minimal model chi co execute_js + shell_status; raw("screen_inspect") trong execute_js tra JSON, image_included=false, nen model KHONG thay anh that.
 - Da sua: MINIMAL_TOOLS them "screen_inspect" (tools/project-tool-mode.ts); screen_act van di qua raw. test-minimal-mode.ts cap nhat; test-schema-budget.ts do them screen_inspect o hang minimal; scripts/schema-budget.json minimal 8347 -> 10621 B (3 tool). README + CHANGELOG da cap nhat. tsc, test:minimal-mode, test:schema-budget, test:screen-policy, check:docs deu xanh.
