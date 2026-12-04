@@ -4,6 +4,34 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+### Screen v3 - background capture, stale-ID guard, stealth act (2026-12-05)
+
+- **`screen_inspect` `hwnd`**: capture one window directly with `PrintWindow(PW_RENDERFULLCONTENT)`,
+  so a window that is covered by another one still shows its own controls. A minimized window is
+  restored with `SW_SHOWNOACTIVATE` (never focused) and minimized again right after the capture.
+  Chromium / Electron surfaces come back blank; the engine detects that and falls back to the
+  desktop region with a `window_capture_fallback` warning instead of returning a wrong picture.
+- **`screen_act` `snap_id`**: every `screen_inspect` returns a `snap_id`. Quote it in the next
+  `screen_act` and the guard checks, before each element-targeted action, that the control under
+  the click point is still the same one (accessibility id, label, role). A mismatch stops the
+  chain with `[screen_stale_element]` instead of clicking the wrong control. The guard fails
+  **open** when there is nothing to compare - a false abort would strand the agent.
+- **`screen_act` `stealth` (`auto` by default)**: the click path is the accessibility pattern
+  only (invoke / toggle / select / value - no mouse, works in the background). A control without
+  a pattern stops the chain with `[screen_stealth_unsupported]`, and the mouse is never
+  touched in stealth mode. `stealth: "off"` uses the real mouse. The action report names the
+  pattern that ran.
+- The posted-message and cursor-restore fallbacks were dropped: the apps measured here ignore
+  posted mouse messages (a click that does nothing while reporting success), and the
+  cursor-restore path still jumps the pointer and takes the focus.
+- The UIA automation id now travels with every element, but stays internal: it is never sent to
+  the model, only used by the guard. The runtime id is still collected but not used - the
+  automation id is the stable identity. New error codes: `screen_stale_element`,
+  `screen_window_capture_unsupported`, `screen_act_failed`.
+- The Windows worker gained the commands `capture_window`, `probe` and `invoke`. The tier-2 and
+  tier-3 commands never shipped: there is no posted-message path and no cursor-restore
+  path any more. No npm packages, no new environment variable.
+
 ### ASCII Vision v2 bug fixes (2026-12-05)
 
 - **Colors block dedupe + cap**: group elements by their exact (bg, fg) pairing, sort, cap at

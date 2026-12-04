@@ -36,6 +36,13 @@ export const ERROR_CODE_HINTS: Record<string, string> = {
   sensitive_result: "Content withheld for safety; do not retry or work around it.",
   unsupported: "The operation is unavailable in the current permission mode or for this file type.",
   io_error: "The file may be locked or the disk busy; retry once.",
+  screen_stale_element:
+    "The control is not the one you saw. Inspect the screen again and use the new element id.",
+  screen_window_capture_unsupported:
+    "The window surface could not be rendered (Chromium and Electron do this). The desktop region was captured instead, so the window may be covered.",
+  screen_act_failed: "The action could not be applied on this host; the action report names the path that was tried.",
+  screen_stealth_unsupported:
+    "This control has no accessibility pattern, so it cannot be acted on without the mouse. Retry with stealth:\"off\".",
   host_timeout: "The backend did not answer in time; check health, then retry once.",
   host_unavailable: "The backend is unavailable; it restarts on the next call. Retry once.",
   internal: "Unexpected error; check health and the server stderr log.",
@@ -98,6 +105,7 @@ export const ERROR_CODE_NEXT_ACTIONS: Record<string, unknown[]> = {
   snapshot_corrupt: [{ tool: "snapshot", arguments: { action: "list" }, why: "pick another checkpoint" }],
   snapshot_unsafe_path: [{ tool: "snapshot", arguments: { action: "list" }, why: "pick another checkpoint" }],
   secret_missing: [{ tool: "secret", arguments: { action: "list" }, why: "see stored names" }],
+  screen_stale_element: [{ tool: "screen_inspect", arguments: {}, why: "see the controls as they are now" }],
 };
 
 /**
@@ -107,6 +115,26 @@ export const ERROR_CODE_NEXT_ACTIONS: Record<string, unknown[]> = {
  */
 export const ERROR_CODE_GUIDES: Record<string, { title: string; cause: string }> = {
 
+  "screen_stale_element": {
+    title: "The element changed since the capture",
+    cause:
+      "The accessibility id, the label or the role under the click point no longer matches the snapshot, so the action was refused instead of clicking the wrong control.",
+  },
+  "screen_window_capture_unsupported": {
+    title: "The window surface could not be rendered",
+    cause:
+      "PrintWindow returned a blank surface - Chromium, Electron and WebView2 do this - so the desktop region was captured instead.",
+  },
+  "screen_act_failed": {
+    title: "The action could not be applied on this host",
+    cause:
+      "The accessibility pattern, the posted message and the real mouse all failed for this action; the action report carries the per-tier reasons.",
+  },
+  "screen_stealth_unsupported": {
+    title: "The control cannot be acted on without the mouse",
+    cause:
+      "Stealth mode only uses accessibility patterns, and this control exposes none (a canvas, a game surface or a custom-drawn control), so the chain stopped instead of moving the mouse.",
+  },
   "already_configured": { title: "Credential is already configured", cause: "The provider credential is already stored, so the call would replace it; the user did not ask for that." },
   "already_exists": { title: "Target already exists", cause: "The path or the name is taken, so the create would overwrite something." },
   "approval_invalid": { title: "Approval id is invalid", cause: "The approval_id is unknown, already used or expired; a fresh approval is needed." },

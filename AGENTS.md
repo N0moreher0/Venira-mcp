@@ -415,3 +415,14 @@ Merge with `pr_merge` only when the user asked and `ci_status` is green. Ask or 
 ## Screen tools
 
 `screen_inspect` / `screen_act`: engine in `tools/screenshot.ts` (no npm packages), registration and approval flow in `tools/project-register-screen.ts`, policy in `lib/screen-policy.ts` (derived from `VENIRA_SECURITY_PROFILE`; do not add a screen env var). See `screenshot_tool.md`.
+
+Screen v3 (2026-12-05): `screen_inspect` takes `hwnd` (capture one window directly, covered or
+minimized); `screen_act` takes `snap_id` (the stale-ID guard refuses to click a control that
+changed since that capture) and `stealth` (`auto` = the accessibility pattern only, so the
+mouse never moves; `off` = the real mouse). A control without a pattern stops the chain with
+`[screen_stealth_unsupported]` - there is no posted-message or cursor-restore fallback, both
+were measured here and dropped. The Windows worker gained the commands
+`capture_window`, `probe` and `invoke`; the UIA automation id travels with every
+element but stays internal (it is never sent to the model) - the guard compares it, the
+label and the role. The guard fails **open** when it has nothing to compare - a false
+abort would strand the agent.

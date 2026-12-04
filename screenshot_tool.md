@@ -137,4 +137,235 @@ packages; pure TypeScript on the raster the capture already produces.
    only the elements whose bg/fg differ from Base by > 30 RGB distance.
    fg is scanned over the element's inner 50% (skips the bg-matching border ring).
 
-----------------------------
+
+## Screen pipeline v3 — background capture, stale-ID guard, stealth act (2026-12-05)
+
+Status: **implemented on 2026-12-05.** The code lives in `tools/screenshot.ts` (engine + the
+resident PowerShell worker), `tools/project-register-screen.ts` (the tool schema),
+`lib/error-codes.ts` (the new codes) and `scripts/test-screen-v3.ts` (the tests);
+`npm run verify` is green. This section replaces the earlier three-point proposal and is the
+design of record - the numbers below are the ones the code uses.
+
+### 0. Where each piece lives (the anchors this spec binds to)
+
+| Concern | Home | Notes |
+|---|---|---|
+| Capture / input engine | `tools/screenshot.ts` (149 kB, zero npm packages) | `CaptureOptions`, `ActionCommand`, `UIElement`, `VisionScanResult`, `inspectScreenUI`, `interactWithUI` |
+| Windows helper process | `WIN_WORKER_SOURCE` in the same file (a 23 kB PowerShell + C# source string) | resident, JSON lines on stdin/stdout, `switch ($req.cmd)`, C# class `W` holds every Win32 P/Invoke |
+| Worker commands today | `ping`, `capture`, `capture_window`, `a11y`, `probe`, `invoke`, `ocr`, `click`, `move`, `type`, `keys`, `wheel`, `focus`, `foreground`, `cursor` | one JSON object per line: `{ id, cmd, ...payload }` - there is no posted-message or cursor-restore command |
+| Tool schema + arg mapping + approval flow | `tools/project-register-screen.ts` | zod schemas, `captureOptionsFrom`, `actionsFrom`, `runScreenInspect`, `runScreenAct` |
+| Approval policy | `lib/screen-policy.ts` | derived from `VENIRA_SECURITY_PROFILE` only — **AGENTS.md forbids a new screen env var** |
+| Model-facing descriptions | `tools/project-docs.ts` (`TOOL_DOCS`) | `about` / `use` / `avoid` / `out` per tool |
+| Schema budget | `scripts/schema-budget.json` + `scripts/test-schema-budget.ts` | minimal = 3 tools / 12 732 B; `screen_inspect` alone is ~10 kB of that |
+| Error codes | `[screen_*]` bracket codes inside the error message; hints live in `lib/error-codes.ts` | the `screen_*` codes are in that table, hints and next actions included |
+| Session cache | `sessionState` in `tools/screenshot.ts` | `lastElements`, `lastGray`, `diffBaselines`, `snaps` (LRU 8, key = `windowTitle \|\| "monitor:N"`) |
+| Docs | `screenshot_tool.md` (this file), `README.md`, `CHANGELOG.md`, `AGENTS.md` | `check:docs` validates README / version / env only, not this file |
+
+### 1. `screen_inspect` — background capture of a specific window (HWND)
+
+**New argument (1):** `hwnd` — integer, optional. When present, capture that window
+directly instead of the screen region. `window_title` stays as the friendly way to name a
+window and now resolves to an `hwnd` first.
+
+**Worker command (1):** `capture_window` — `{ id, cmd: "capture_window", hwnd, path }`.
+The C# side, in order:
+
+1. `IsIconic(hwnd)` → **restore without activating**: `ShowWindow(hwnd, SW_SHOWNOACTIVATE = 4)`
+   plus `SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER)`,
+   wait ~120 ms for DWM to produce a frame, and remember `wasMinimized` so the window can be
+   minimized again right after the capture. Never `SW_RESTORE` (it activates) and never
+   `SetForegroundWindow` here.
+2. `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT = 2)` into a `Format32bppArgb` DIB, sized to
+   the **DWM extended frame rect** (`DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS = 9)`)
+   — the same rect the current screen-region capture uses, so the global-pixel invariant holds.
+3. Write the frame in the **existing** `.raw` layout (12-byte header `w|h|stride` + BGRA rows),
+   so the TypeScript side needs no second decoder.
+4. Reply `{ ok, x, y, width, height, scale, title, hwnd, was_minimized, restored, method }`.
+5. If `wasMinimized` → `ShowWindow(hwnd, SW_MINIMIZE = 6)` again. The window ends up exactly as
+   the user left it: minimized, never focused, pushed to the bottom only for the duration of
+   the capture.
+
+**Fallback.** Chromium / Electron / WebView2 windows often hand `PrintWindow` a blank or
+single-colour surface. The worker measures the frame: when one colour covers ≥ 98 % of the
+pixels it replies `ok:false, error:"[screen_window_capture_unsupported]"`, and the engine
+falls back to the current screen-region capture, adding the warning
+`window_capture_fallback: the window surface could not be rendered; the desktop was captured
+instead (it may be covered)`. A partially covered window therefore never yields a silent
+wrong picture.
+
+**WGC is out of scope.** `Windows.Graphics.Capture` needs an async WinRT session and a frame
+pool; it does not fit the synchronous JSON-line worker. `PrintWindow` is the primary path;
+WGC stays a future item.
+
+**Everything downstream is unchanged.** The captured raster flows into the same ASCII pipeline
+(`ascii_art`, `grid_meta`, `color_regions`), the same UIA query (`a11y` already takes an
+`hwnd` → the subtree of that window), the same marked JPEG and the same element numbering.
+
+**Acceptance**
+
+- a window fully covered by another → the ASCII grid and the element map describe the
+  *covered* window;
+- a minimized window → `restored:true` in the reply, the capture is correct, and the window is
+  minimized again afterwards;
+- a Chrome window → `[screen_window_capture_unsupported]` plus the fallback warning;
+- the `a11y` tree of the capture is the subtree of that `hwnd`.
+
+### 2. Stale ID Guard — the agent never clicks a stale element
+
+**`snap_id`.** Every `screen_inspect` mints a short id (`"s1"`, `"s2"`, …, per session) and
+returns it in the envelope. Each capture is stored in `sessionState.snaps` (LRU 8, the same
+key formula as `diffBaselines`: `windowTitle || "monitor:N" || "hwnd:<n>"`) together with the
+per-element metadata the guard needs:
+
+```ts
+{ id, box, click_at: [x, y], label?, role?, automation_id?: string, hwnd? }
+```
+
+`automation_id` is the UIA `AutomationId` (`AddButton`, `SaveButton`, ...). It is **internal**:
+it never appears in the default element map (no token cost) and is returned only inside the
+stale-element error.
+
+> The UIA `RuntimeId` was the first choice and it does not work here: `AutomationElement.FromRuntimeId`
+> throws on the controls of every app measured on this host, so the round-trip can never succeed.
+> The automation id is the stable identity and resolves with a `FindFirst` over the window's subtree.
+
+**Worker command (1):** `probe` — `{ id, cmd: "probe", x, y, aid?, hwnd? }` → resolves the
+control with that automation id inside the window (falling back to the foreground window), and
+otherwise whatever sits under the click point (`AutomationElement.FromPoint`); replies
+`{ ok, name, role, aid, hwnd }`. `Get-Controls` gains one field (`aid`), and the cache request
+asks for `AutomationIdProperty` so the cached element can carry it.
+
+**New argument (1):** `screen_act` takes an optional `snap_id`; empty → the newest snapshot of
+the current target.
+
+**Guard (TypeScript side, before the action is dispatched):**
+
+1. only for actions that address an element (`element_id` present) — waits, scrolls and free
+   hotkeys are not guarded;
+2. resolve the element in the snapshot; if the snapshot is gone → `[screen_stale_element]`
+   with `snap_id: null` ("inspect again");
+3. `probe` the element by its **automation id** inside the same window — that is the exact
+   control — and compare **role** and **normalised label** (trim + collapse whitespace +
+   case-insensitive);
+4. when the automation id no longer resolves, the control is gone: probe the click point. Only
+   a *different interactive control* there proves staleness; a child, a container or an unnamed
+   element proves nothing, so the guard fails open with a warning;
+5. mismatch → **abort the whole chain**, error `[screen_stale_element]`, payload
+   `{ stale_element: { id, snap_id, expected: { label, role, runtime_id }, actual: { label, role, runtime_id } } }`
+   plus the instruction to re-inspect. The remaining actions do not run;
+6. **fail-open when there is nothing to compare** (edge/OCR detector, UIA unavailable, the
+   probe could not resolve the point): do not abort, add the warning `stale_guard_unverified`.
+   A false abort would strand the agent; a false pass is exactly today's behaviour;
+7. budget: one probe per element-targeted action, ~5-15 ms each (a UIA call — the original
+   proposal's "< 2 ms" was wrong), ≤ 300 ms added per `screen_act` call.
+
+`resetScreenSession()` clears `snaps` as well.
+
+### 3. Stealth Act — one path only: the accessibility pattern
+
+**New argument (1):** `screen_act` takes `stealth: "auto" | "off"` (default `auto`).
+`auto` = act through the accessibility pattern, so the mouse never moves; `off` = today's
+behaviour (the real mouse). The original proposal's separate `physical_mouse: boolean` is
+dropped: `stealth: "off"` is exactly that flag, and one argument keeps the schema budget intact.
+
+**The only path — UIA pattern (no mouse at all, works on a background window).**
+Worker command `invoke` — `{ id, cmd: "invoke", aid, hwnd, pattern, valueB64? }`: the control
+is resolved by its **automation id** inside the target window, then `InvokePattern` (button,
+hyperlink), `TogglePattern` (checkbox, radio), `SelectionItemPattern` (list item, tab),
+`ValuePattern.SetValue` (edit, textbox). Reply `{ ok, applied, pattern }`. The engine maps an
+action to a pattern: click on Button/Hyperlink → `invoke`; checkbox/radio → `toggle`;
+list/tab item → `select`; `type` into an Edit → `value` with the text. The action report names
+the pattern that ran (`stealth invoke`).
+
+**Why there is no second path.** Two fallbacks were built and measured on this host, and both
+were dropped:
+
+- *posted messages* (`PostMessage` to the window) — Chromium, Electron and WinUI (Notepad)
+  ignore posted mouse messages, so the click silently did nothing while the tool reported
+  success. A click that quietly does nothing is worse than a click that did not happen.
+- *cursor-restore* (move the real mouse, click, move it back) — the pointer still jumps for
+  ~40-120 ms and the target window has to be brought to the front, so it takes the focus.
+  "Stealth" in name only.
+
+So `stealth: "auto"` has exactly one path. When the control exposes no accessibility pattern
+(a canvas, a game surface, a custom-drawn control) the chain stops with
+`[screen_stealth_unsupported]`, and the message tells the agent to retry with
+`stealth: "off"`. **The mouse is never touched in stealth mode — not even for a moment.**
+
+**What still works in stealth mode:** hotkeys, `wait`, `wait_for`, and typing into a control
+that exposes the value pattern. What needs the mouse: `scroll` (the wheel is real input),
+`right_click` and `double_click` (no accessibility pattern exists for them), and every click
+on a control without a pattern.
+
+**macOS / Linux:** no accessibility patterns → `stealth: "auto"` cannot act on a control and
+answers `[screen_stealth_unsupported]`; use `stealth: "off"` there.
+
+**Approval is untouched.** Every `screen_act` call still goes through `lib/screen-policy.ts`
+(preflight + the mid-chain guard); the risk classification of an action does not depend on how
+it is executed, and stealth never bypasses an approval.
+
+### 4. Cross-cutting rules
+
+- **No new env var.** AGENTS.md: the screen policy derives from `VENIRA_SECURITY_PROFILE`
+  only. All three upgrades are tool arguments, not environment variables — so no
+  `ENV_REGISTRY` / README env-table / `test:env-registry` work is needed.
+- **Schema budget.** `minimal` advertises 3 tools in 12 732 B and `screen_inspect` alone is
+  ~10 kB of that. Three new optional arguments cost ≈ 300-400 B → after the change run
+  `npm run test:schema-budget -- --update --allow-increase` and refresh the numbers in
+  `README.md` / `benchmarks.md`. No other tool grows.
+- **New error codes** (bracket style, like the existing ones): `screen_window_capture_unsupported`,
+  `screen_stale_element`, `screen_act_failed`. Their one-line hints go into
+  `lib/error-codes.ts` (`ERROR_CODE_HINTS` + `ERROR_CODE_NEXT_ACTIONS`).
+- **Approval subject.** `screenSubject()` hashes the action chain + target into the approval
+  binding; the new arguments (`snap_id`, `stealth`, `hwnd`) must be part of that hash, or an
+  approval would not cover what actually runs.
+- **Auditing.** Everything runs through the same envelope / audit path as today; the tier
+  ladder adds no new tool and no new permission mode.
+
+### 5. Implementation plan (phases, each one shippable)
+
+| Phase | Change | Files |
+|---|---|---|
+| 0 | snapshot the workspace before touching anything | `venira.snapshot("create")` |
+| 1 | worker: `capture_window` + `PrintWindow` + minimized restore + blank-surface detection | `tools/screenshot.ts` (`WIN_WORKER_SOURCE`) |
+| 2 | engine: the `hwnd` argument, `CaptureTarget.hwnd`, the fallback + warnings | `tools/screenshot.ts`, `tools/project-register-screen.ts` |
+| 3 | worker: `a11y` gains `rt`; engine: the internal `UIElement.runtime_id` | `tools/screenshot.ts` |
+| 4 | engine: `snap_id` + `sessionState.snaps` + the `probe` worker cmd + the guard | `tools/screenshot.ts`, `tools/project-register-screen.ts` |
+| 5 | worker: `invoke`; engine: the single stealth path + the strict failure | `tools/screenshot.ts` |
+| 6 | schema, docs, budget, changelog | `tools/project-register-screen.ts`, `tools/project-docs.ts`, `scripts/schema-budget.json`, `README.md`, `CHANGELOG.md`, `AGENTS.md` |
+| 7 | tests | new `scripts/test-screen-v3.ts`; run `npm run verify` on the Windows host |
+
+**Tests to add** (`scripts/test-screen-v3.ts`; the logic-level parts need no Windows):
+
+- the snapshot cache honours the LRU cap of 8 and the target key formula;
+- the guard aborts on a label change, on a role change and on a `runtime_id` change, and
+  **does not** abort when the probe cannot resolve the point (fail-open);
+- the stealth path uses the accessibility pattern, and a control without one stops the chain
+  with `[screen_stealth_unsupported]` instead of reaching for the mouse;
+- the ASCII grid invariants still hold for a window capture (equal display width,
+  `elements_map.click_at` within 1 cell);
+- `npm run test:schema-budget` passes after the ratchet, and `test:minimal-mode` still
+  advertises exactly 3 tools.
+
+### 6. Locked decisions (v3)
+
+1. `hwnd` (screen_inspect) + `snap_id` and `stealth` (screen_act) — three new optional
+   arguments, no env var.
+2. `stealth` defaults to `auto`; `stealth: "off"` replaces the proposal's `physical_mouse`
+   flag. `auto` has **one** path only - the accessibility pattern.
+3. `PrintWindow(PW_RENDERFULLCONTENT)` is the capture path; WGC is out of scope; a blank
+   surface falls back to the desktop capture with a warning.
+4. A minimized window is restored with `SW_SHOWNOACTIVATE` and minimized again afterwards;
+   focus is never taken during a capture.
+5. The stale guard fails **open** when it has nothing to compare, and aborts the whole chain
+   (not just the action) on a real mismatch.
+6. `automation_id` stays internal; it is returned only inside the stale-element error. The
+   runtime id is not used at all — `FromRuntimeId` throws on this host.
+7. One probe per element-targeted action (≤ 300 ms per call); the original "< 2 ms" was wrong
+   — a UIA call costs 5-15 ms.
+8. There is no tier 2 and no tier 3. The posted-message path was dropped because the apps
+   measured on this host ignore it (a click that does nothing while reporting success), and
+   the cursor-restore path was dropped because it still jumps the pointer and takes the focus.
+9. A control without an accessibility pattern stops the chain with
+   `[screen_stealth_unsupported]`; the mouse is never moved in stealth mode.
+10. Approval, envelope, audit and the error-code style stay exactly as they are.

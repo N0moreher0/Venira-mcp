@@ -135,6 +135,7 @@ function captureOptionsFrom(args: Record<string, unknown>): CaptureOptions {
   const et = args.edge_threshold;
   if (typeof et === "number") options.edgeThreshold = et;
   if (args.include_colors === false) options.includeColors = false;
+  if (typeof args.hwnd === "number" && args.hwnd > 0) options.hwnd = Math.round(args.hwnd);
   const ip = args.image_path;
   if (typeof ip === "string" && ip.length > 0) {
     const abs = path.isAbsolute(ip) ? ip : path.resolve(WORKSPACE, ip);
@@ -251,6 +252,8 @@ function screenSubject(args: Record<string, unknown>) {
     actions: actionsFrom(args),
     window_title: args.window_title ?? null,
     monitor_index: args.monitor_index ?? null,
+    snap_id: args.snap_id ?? null,
+    stealth: args.stealth ?? null,
   });
   const binding = approvals.bindingHash({ command, shell: "screen", cwd: WORKSPACE, secret_env: [], rule: SCREEN_RULE });
   return { command, binding };
@@ -337,6 +340,8 @@ export async function runScreenAct(
     windowTitle: typeof args.window_title === "string" ? args.window_title : undefined,
     monitorIndex: typeof args.monitor_index === "number" ? args.monitor_index : undefined,
     verifyAfter: args.verify_after !== false,
+    snapId: typeof args.snap_id === "string" && args.snap_id.trim() ? args.snap_id.trim() : undefined,
+    stealth: args.stealth === "off" ? "off" : "auto",
   });
   // The guard fired mid-chain: ask for the part that has not run yet.
   if (held) return askScreenApproval(args, held, includeImage, requestId, started, result.actions ?? []);
@@ -493,6 +498,13 @@ export function registerScreenTools(server: McpServer): void {
           .max(400)
           .optional()
           .describe("Decode a local image file (workspace-locked) instead of capturing the screen. PNG everywhere; JPG/BMP on Windows only."),
+        hwnd: z
+          .number()
+          .int()
+          .min(1)
+          .max(2147483647)
+          .optional()
+          .describe("Capture this native window directly (Windows), even when another window covers it or it is minimized. Use when the title is ambiguous."),
         reason: reason_,
       },
     },
@@ -531,6 +543,15 @@ export function registerScreenTools(server: McpServer): void {
         verify_after: flag01
           .optional()
           .describe("true (default) captures again afterwards and reports the change."),
+        snap_id: z
+          .string()
+          .max(20)
+          .optional()
+          .describe("The snap_id of the screen_inspect this chain refers to. The guard checks that the element is still the same control before it acts; empty = the newest snapshot."),
+        stealth: z
+          .enum(["auto", "off"])
+          .optional()
+          .describe("auto (default) acts through the accessibility pattern only, so the mouse never moves; a control without a pattern fails with [screen_stealth_unsupported]. off always uses the real mouse."),
         approval_id: z.string().max(100).optional().describe("Id of a granted approval, to retry."),
         approval_wait_s: z.number().min(0).max(45).optional().describe("Seconds to wait for the grant."),
         include_image: flag01
