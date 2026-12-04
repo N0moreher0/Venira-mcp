@@ -101,3 +101,17 @@
 - Gates: tool-schema 35, env-registry 57 (now 84 vars), check:docs (84 vars), source-shape,
   schema-budget updated, full verify 558 checks - all green.
 - Commit: feat(screen): ascii vision grid + image_path + VENIRA_TEXT_ONLY_VISION
+
+## Chat 9 - ASCII Vision output format v2 (2026-12-05)
+- Rewrote the ASCII grid rendering per the user's LLM-optimised spec:
+  1. Unicode box-drawing ┌ ─ ┐ │ └ ┘ (no more + - |); small text-free boxes -> [IMG]
+  2. #ID labels embedded in-grid, role-coded: [#id text] / (#id text) / [x] #id / #id text,
+     display-width truncation (CJK=2)
+  3. 0..9 ruler (top+left) only in the no-UIA fallback (ocr/canvas)
+  4. compact "Colors (non-default, vs Screen Base):" block under the grid (Base line + only
+     elements > 30 RGB distance from base)
+- Bugs fixed: fg was scanned over the whole box (picked up the bg ring) -> now inner 50%;
+  Colors block title now says "vs Screen Base".
+- Verified vs the spec example (red #DC2626/#FFFFFF, blue #2563EB/#FFFFFF, active #1D4ED8);
+  default search box correctly filtered. 1080p render still ~3ms. verify 558 green.
+- Commit: feat(screen): ascii vision v2 - box-drawing frames, #ID role labels, compact colors

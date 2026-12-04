@@ -4,6 +4,25 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+### ASCII Vision output format v2 - box-drawing, #ID labels, compact Colors block (2026-12-05)
+
+- **Unicode box-drawing** `┌ ─ ┐ │ └ ┘` replaces ASCII `+ - |` for element frames, so border
+  glyphs never collide with content characters. Small text-free boxes (< 8x4 cells) collapse
+  to a single `[IMG]` token instead of a noisy edge cluster.
+- **`#ID` labels embedded in-grid**, shape-coded by control role: button/link
+  `[#1 text]`, input/textbox `(#2 text)`, checkbox/radio `[x] #3 text` / `[ ] #3 text`,
+  other `#4 text`. Labels truncate by display width (CJK=2, Vietnamese/ASCII=1) so columns
+  never shift.
+- **Coordinate ruler** (0..9, top + left) is drawn only in the no-UIA fallback (OCR/canvas).
+- **Compact `Colors` block** appended under the grid: a `Base:` line (dominant screen bg + fg)
+  plus one line per element whose bg OR fg differs from Base by > 30 RGB distance
+  (`#6: bg:#DC2626 fg:#FFFFFF`). Default-styled controls are omitted to save tokens.
+  fg is sampled over the element's inner 50% (skips the bg-matching border ring).
+- Verified against the spec example: red delete `#DC2626/#FFFFFF`, blue primary
+  `#2563EB/#FFFFFF`, active tab `#1D4ED8` all surface correctly; a default search box is
+  correctly filtered out.
+
+
 ### ASCII Vision for text-only models (2026-12-04)
 
 - **screen_inspect `ascii: true`** (or `VENIRA_TEXT_ONLY_VISION=1`): render the frame as a

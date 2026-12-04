@@ -57,13 +57,21 @@ packages; pure TypeScript on the raster the capture already produces.
   test:env-registry.
 
 **Output** (added to the existing envelope data, only when ascii=true)
-- `ascii_art`: the multi-line grid. Colors are NEVER inside it - every line has exactly
-  the same display width (= ascii_width) so columns stay aligned for any model.
+- `ascii_art`: the multi-line grid plus the compact `Colors` block directly below it. The
+  grid uses Unicode box-drawing (┌ ─ ┐ │ └ ┘) for detected frames, never ASCII `+ - |`, so the
+  border glyphs never collide with content. Every grid row has the same display width.
+  - `#ID` labels are embedded at their coordinates, shape-coded by control role:
+    button/link `[#1 text]`, input/textbox `(#2 text)`, checkbox/radio `[x] #3 text` / `[ ] #3 text`,
+    other `#4 text`. Labels truncate by display width (CJK=2, Vietnamese/ASCII=1).
+  - Small text-free dense boxes (< 8x4 cells) collapse to a single `[IMG]` token.
+  - A 0..9 coordinate ruler (top + left) is drawn only in the no-UIA fallback (OCR/canvas).
 - `grid_meta`: { cols, rows, scale_x: px/col, scale_y: px/row, image_width, image_height,
-  elements_map: { "<id>": { click_at: [gx, gy] global physical px, fg: "#RRGGBB",
-  bg: "#RRGGBB" } } }.
+  elements_map: { "<id>": { click_at: [gx, gy] global physical px, fg: "#RRGGBB", bg: "#RRGGBB" } } }.
 - `color_regions`: at most 8 dominant non-element color clusters for graphic areas
   (games, charts, canvas): { id: "c1"..., hex, percent, grid_box: [col1, row1, col2, row2] }.
+- `Colors` block (inside ascii_art, after a blank line): a `Base:` line with the dominant
+  screen bg + its fg, then one line per element whose bg OR fg differs from Base by more than
+  30 RGB distance (`#6: bg:#DC2626 fg:#FFFFFF`). Default-styled controls are omitted.
 
 ### 5-step pipeline
 
@@ -117,6 +125,16 @@ packages; pure TypeScript on the raster the capture already produces.
 3. edge_threshold fixed default 48, overridable per call (fast, deterministic tests).
 4. JPG/BMP Windows-only via WIC; other OS: PNG only; anything else -> [screen_unsupported_image].
 5. bg = ring of pixels just inside the border (avoids label color on small buttons);
-   fg = max-contrast pixel inside vs bg.
+   fg = max-contrast pixel in the inner 50% vs bg.
+
+### Output-format v2 (locked 2026-12-05)
+1. Unicode box-drawing `┌ ─ ┐ │ └ ┘` for frames (never `+ - |`); small text-free boxes
+   (< 8x4) collapse to `[IMG]`.
+2. `#ID` labels embedded in-grid, role-coded: `[#id text]` button, `(#id text)` input,
+   `[x]/[ ] #id text` checkbox, `#id text` other. Truncate by display width.
+3. 0..9 coordinate ruler (top + left) only in the no-UIA fallback (OCR/canvas).
+4. Compact `Colors (non-default, vs Screen Base):` block under the grid: a Base line plus
+   only the elements whose bg/fg differ from Base by > 30 RGB distance.
+   fg is scanned over the element's inner 50% (skips the bg-matching border ring).
 
 ----------------------------

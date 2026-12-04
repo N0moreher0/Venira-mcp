@@ -224,6 +224,23 @@ export function newRaster(width: number, height: number): Raster {
 /** The 8-level shade scale, dark -> light. */
 const SHADES = ["@", "#", "%", "*", "+", ":", ".", " "];
 
+/**
+ * Box-drawing cells. The grid is addressed by (row, col) where col is the CHARACTER index;
+ * every box glyph is a single display column, so the width invariant holds. T-junctions are
+ * approximated with the corner/line glyphs (still a connected frame, zero collisions with
+ * content characters).
+ */
+const BOX = { tl: "┌", tr: "┐", bl: "└", br: "┘", h: "─", v: "│" };
+
+/** Classify a UIA/OCR role into its compact label shape. */
+function roleKind(role?: string): "button" | "input" | "check" | "other" {
+  const r = (role ?? "").toLowerCase();
+  if (r.includes("button") || r.includes("link")) return "button";
+  if (r.includes("edit") || r.includes("text") || r.includes("combo") || r.includes("list")) return "input";
+  if (r.includes("check") || r.includes("radio")) return "check";
+  return "other";
+}
+
 /** Wide characters (CJK, fullwidth) count as two display columns. */
 function charWidth(ch: string): number {
   const code = ch.codePointAt(0) ?? 0;
@@ -338,6 +355,67 @@ function luminance(r: number, g: number, b: number): number {
   return 0.299 * r + 0.587 * g + 0.114 * b;
 }
 
+/**
+ * Build the compact "Colors" block: a Base line (dominant screen bg + its fg) plus one line
+ * per element whose bg or fg differs from Base by more than a small RGB distance.
+ */
+function buildColorsBlock(
+  baseBg: [number, number, number],
+  baseFg: [number, number, number],
+  elementColors: Array<{ id: string; fg: string; bg: string; fgRgb: [number, number, number]; bgRgb: [number, number, number] }>,
+): string {
+  const dist = (a: [number, number, number], b: [number, number, number]) => {
+    const dr = a[0] - b[0], dg = a[1] - b[1], db = a[2] - b[2];
+    return Math.sqrt(dr * dr + dg * dg + db * db);
+  };
+  const lines: string[] = [];
+  lines.push("Colors (non-default, vs Screen Base):");
+  lines.push("- Base: bg:" + toHex(...baseBg) + " fg:" + toHex(...baseFg));
+  for (const ec of elementColors) {
+    const notable =
+      dist(ec.bgRgb, baseBg) > 30 || dist(ec.fgRgb, baseFg) > 30;
+    if (!notable) continue;
+    lines.push("- #" + ec.id + ": bg:" + ec.bg + " fg:" + ec.fg);
+  }
+  return lines.join("\n");
+}
+
+/** Most common (bg) color + its highest-contrast fg over the whole raster (coarse sampling). */
+function screenBaseColors(raster: Raster): { bg: [number, number, number]; fg: [number, number, number] } {
+  const count = new Map<string, { n: number; r: number; g: number; b: number }>();
+  const stepX = Math.max(1, Math.floor(raster.width / 60));
+  const stepY = Math.max(1, Math.floor(raster.height / 34));
+  for (let y = 0; y < raster.height; y += stepY) {
+    for (let x = 0; x < raster.width; x += stepX) {
+      const p = (y * raster.width + x) * 4;
+      const r = raster.data[p], g = raster.data[p + 1], b = raster.data[p + 2];
+      // bucket to /16 to tolerate anti-aliasing
+      const key = (r >> 4) + "-" + (g >> 4) + "-" + (b >> 4);
+      const e = count.get(key) ?? { n: 0, r: 0, g: 0, b: 0 };
+      e.n++; e.r += r; e.g += g; e.b += b;
+      count.set(key, e);
+    }
+  }
+  let bg: [number, number, number] = [0, 0, 0];
+  let best = 0;
+  for (const e of count.values()) {
+    if (e.n > best) { best = e.n; bg = [Math.round(e.r / e.n), Math.round(e.g / e.n), Math.round(e.b / e.n)]; }
+  }
+  // fg = the coarse sample with the highest luminance contrast to bg.
+  let fg: [number, number, number] = [255, 255, 255];
+  let b2 = -1;
+  for (let y = 0; y < raster.height; y += stepY) {
+    for (let x = 0; x < raster.width; x += stepX) {
+      const p = (y * raster.width + x) * 4;
+      const r = raster.data[p], g = raster.data[p + 1], b = raster.data[p + 2];
+      const c = Math.abs(luminance(r, g, b) - luminance(bg[0], bg[1], bg[2]));
+      if (c > b2) { b2 = c; fg = [r, g, b]; }
+    }
+  }
+  if (b2 <= 0) fg = [255 - bg[0], 255 - bg[1], 255 - bg[2]];
+  return { bg, fg };
+}
+
 export function asciiRender(
   raster: Raster,
   elements: UIElement[],
@@ -377,7 +455,7 @@ export function asciiRender(
     }
   }
 
-  // Layer 3: element boxes + labels, largest-area first (children over parents).
+  // Layer 3: element boxes + role-aware #ID labels, largest-area first (children over parents).
   const sx = cols / raster.width;
   const sy = rows / raster.height;
   const mapped = elements
@@ -390,37 +468,70 @@ export function asciiRender(
     })
     .filter((o) => o.x2 - o.x1 >= 1 && o.y2 - o.y1 >= 1)
     .sort((p, q) => (q.x2 - q.x1) * (q.y2 - q.y1) - (p.x2 - p.x1) * (p.y2 - p.y1));
+  const hasUia = elements.some((e) => e.source === "a11y");
   for (const o of mapped) {
     const w = o.x2 - o.x1;
     const h = o.y2 - o.y1;
     for (let r = o.y1; r < o.y2; r++) {
       for (let c = o.x1; c < o.x2; c++) cells[r * cols + c] = " ";
     }
-    if (w >= 4 && h >= 3) {
+    const kind = roleKind(o.el.role);
+    const rawLabel = o.el.label ?? o.el.role ?? "?";
+    // Compact, role-distinguished label shapes:
+    //   button/other: [#id text]   input: (#id text)   checkbox: [x] #id text / [ ] #id text
+    let body = "#" + o.el.id + " " + rawLabel;
+    let label: string;
+    if (kind === "input") label = "(" + body + ")";
+    else if (kind === "check") label = (o.el.label?.includes("checked") ? "[x] " : "[ ] ") + body;
+    else label = "[" + body + "]";
+    // Small, dense, text-free boxes (icons/thumbnails) collapse to a single token.
+    if (w <= 8 && h <= 4 && rawLabel.length <= 2) {
+      cells[o.y1 * cols + o.x1] = "[IMG]";
+    } else if (w >= 4 && h >= 3) {
       for (let c = o.x1; c < o.x2; c++) {
-        cells[o.y1 * cols + c] = c === o.x1 || c === o.x2 - 1 ? "+" : "-";
-        cells[(o.y2 - 1) * cols + c] = c === o.x1 || c === o.x2 - 1 ? "+" : "-";
+        cells[o.y1 * cols + c] = c === o.x1 || c === o.x2 - 1 ? BOX.tl : BOX.h;
+        cells[(o.y2 - 1) * cols + c] = c === o.x1 || c === o.x2 - 1 ? BOX.bl : BOX.h;
       }
       for (let r = o.y1 + 1; r < o.y2 - 1; r++) {
-        cells[r * cols + o.x1] = "|";
-        cells[r * cols + o.x2 - 1] = "|";
+        cells[r * cols + o.x1] = BOX.v;
+        cells[r * cols + o.x2 - 1] = BOX.v;
+      }
+      // The id+label sits on the top border line (inside the frame).
+      const text = truncateDisplay(label, w - 2);
+      let tw = 0;
+      for (const ch of text) {
+        const cw = charWidth(ch);
+        if (tw + cw > w - 2) break;
+        cells[o.y1 * cols + o.x1 + 1 + tw] = ch;
+        tw += cw;
+      }
+    } else {
+      // Too small to frame: write the label starting at the box's left edge.
+      const text = truncateDisplay(label, Math.max(2, cols - o.x1));
+      let tw = 0;
+      for (const ch of text) {
+        const cw = charWidth(ch);
+        if (tw + cw > cols - o.x1) break;
+        cells[o.y1 * cols + o.x1 + tw] = ch;
+        tw += cw;
       }
     }
-    const label = "[" + o.el.id + ":" + (o.el.label ?? o.el.role ?? "?") + "]";
-    const text = w >= 4 ? truncateDisplay(label, w - 2) : truncateDisplay(label, Math.max(2, cols - o.x1));
-    let tw = 0;
-    let c = o.x1;
-    for (const ch of text) {
-      const cw = charWidth(ch);
-      if (tw + cw > cols - o.x1) break;
-      cells[o.y1 * cols + c] = ch;
-      tw += cw;
-      c += cw;
+  }
+  // Ruler: only in the no-UIA fallback (OCR / canvas) so coordinates are readable.
+  const showRuler = !hasUia;
+  if (showRuler) {
+    for (let c = 0; c < cols; c += 10) {
+      cells[0 * cols + c] = String(Math.floor(c / 10) % 10).slice(0, 1);
     }
   }
 
   // Assemble lines with the display-width guarantee (every line fills exactly cols).
   const lines: string[] = [];
+  if (showRuler) {
+    let rl = "";
+    for (let c = 0; c < cols; c++) rl += c % 10 === 0 ? String(c / 10) : " ";
+    lines.push(rl);
+  }
   for (let r = 0; r < rows; r++) {
     let line = "";
     let w = 0;
@@ -437,6 +548,7 @@ export function asciiRender(
 
   // Layer 4: hex colors, kept outside the grid.
   const elements_map: AsciiGridMeta["elements_map"] = {};
+  const elementColors: Array<{ id: string; fg: string; bg: string; fgRgb: [number, number, number]; bgRgb: [number, number, number] }> = [];
   const covered = new Uint8Array(cols * rows);
   const color_regions: AsciiColorRegion[] = [];
   if (includeColors) {
@@ -467,11 +579,16 @@ export function asciiRender(
         br += raster.data[p]; bg += raster.data[p + 1]; bb += raster.data[p + 2]; bn++;
       }
       if (bn > 0) { br = Math.round(br / bn); bg = Math.round(bg / bn); bb = Math.round(bb / bn); }
-      // fg: the pixel with the highest luminance contrast to bg in the inner area.
+      // fg: the pixel with the highest luminance contrast to bg, scanned over the inner 50%
+      // (skipping the border ring that matches bg, so the text/icon color wins, not the bg).
       let fr = 255, fg2 = 255, fb = 255, best = -1;
-      const step = Math.max(1, Math.floor(Math.max(px2 - px1, py2 - py1) / 24));
-      for (let y = py1; y < py2; y += step) {
-        for (let x = px1; x < px2; x += step) {
+      const ix1 = clampInt(px1 + (px2 - px1) / 4, 0, raster.width - 1);
+      const ix2 = clampInt(px2 - (px2 - px1) / 4, 1, raster.width);
+      const iy1 = clampInt(py1 + (py2 - py1) / 4, 0, raster.height - 1);
+      const iy2 = clampInt(py2 - (py2 - py1) / 4, 1, raster.height);
+      const step = Math.max(1, Math.floor(Math.max(ix2 - ix1, iy2 - iy1) / 24));
+      for (let y = iy1; y < iy2; y += step) {
+        for (let x = ix1; x < ix2; x += step) {
           const p = (y * raster.width + x) * 4;
           const cr = raster.data[p], cg = raster.data[p + 1], cb = raster.data[p + 2];
           const contrast = Math.abs(luminance(cr, cg, cb) - luminance(br, bg, bb));
@@ -484,6 +601,13 @@ export function asciiRender(
         fg: toHex(fr, fg2, fb),
         bg: toHex(br, bg, bb),
       };
+      elementColors.push({
+        id: String(el.id),
+        fg: toHex(fr, fg2, fb),
+        bg: toHex(br, bg, bb),
+        fgRgb: [fr, fg2, fb],
+        bgRgb: [br, bg, bb],
+      });
       for (let r = o.y1; r < o.y2; r++) for (let c = o.x1; c < o.x2; c++) covered[r * cols + c] = 1;
     }
     // color_regions: flood-fill, Euclidean RGB distance < 35, drop the largest
@@ -541,6 +665,11 @@ export function asciiRender(
       });
     }
   }
+  // Compact Colors block (below the grid): Base + only the notable elements.
+  const base = screenBaseColors(raster);
+  const colorsBlock = includeColors
+    ? buildColorsBlock(base.bg, base.fg, elementColors)
+    : "";
   const grid_meta: AsciiGridMeta = {
     cols,
     rows,
@@ -550,7 +679,8 @@ export function asciiRender(
     image_height: raster.height,
     elements_map,
   };
-  return { ascii_art, grid_meta, color_regions };
+  const fullArt = colorsBlock ? ascii_art + "\n" + colorsBlock : ascii_art;
+  return { ascii_art: fullArt, grid_meta, color_regions };
 }
 
 function clampInt(value: number, low: number, high: number): number {
