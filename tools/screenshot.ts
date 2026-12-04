@@ -357,7 +357,9 @@ function luminance(r: number, g: number, b: number): number {
 
 /**
  * Build the compact "Colors" block: a Base line (dominant screen bg + its fg) plus one line
- * per element whose bg or fg differs from Base by more than a small RGB distance.
+ * per DISTINCT (bg, fg) pairing that differs from Base by more than a small RGB distance.
+ * Elements sharing the same pairing are grouped onto one line ("#4, #32, #42"), and the list
+ * is capped so a dark theme with 60 near-identical controls does not flood the output.
  */
 function buildColorsBlock(
   baseBg: [number, number, number],
@@ -368,15 +370,23 @@ function buildColorsBlock(
     const dr = a[0] - b[0], dg = a[1] - b[1], db = a[2] - b[2];
     return Math.sqrt(dr * dr + dg * dg + db * db);
   };
+  // Group by the exact (bg, fg) hex pair; keep the ids for each.
+  const groups = new Map<string, { bg: string; fg: string; ids: string[] }>();
+  for (const ec of elementColors) {
+    if (dist(ec.bgRgb, baseBg) <= 30 && dist(ec.fgRgb, baseFg) <= 30) continue; // default-styled
+    const key = ec.bg + "|" + ec.fg;
+    const g = groups.get(key) ?? { bg: ec.bg, fg: ec.fg, ids: [] };
+    g.ids.push(ec.id);
+    groups.set(key, g);
+  }
   const lines: string[] = [];
   lines.push("Colors (non-default, vs Screen Base):");
   lines.push("- Base: bg:" + toHex(...baseBg) + " fg:" + toHex(...baseFg));
-  for (const ec of elementColors) {
-    const notable =
-      dist(ec.bgRgb, baseBg) > 30 || dist(ec.fgRgb, baseFg) > 30;
-    if (!notable) continue;
-    lines.push("- #" + ec.id + ": bg:" + ec.bg + " fg:" + ec.fg);
+  const sorted = [...groups.values()].sort((a, b) => a.ids.length - b.ids.length);
+  for (const g of sorted.slice(0, 12)) {
+    lines.push("- #" + g.ids.join(", #") + ": bg:" + g.bg + " fg:" + g.fg);
   }
+  if (groups.size > 12) lines.push("- …" + (groups.size - 12) + " more pairing(s) suppressed");
   return lines.join("\n");
 }
 
@@ -496,7 +506,9 @@ export function asciiRender(
         cells[r * cols + o.x1] = BOX.v;
         cells[r * cols + o.x2 - 1] = BOX.v;
       }
-      // The id+label sits on the top border line (inside the frame).
+      // The id+label sits on the top border line (inside the frame). Clear the span first so
+      // a sibling's earlier label text does not show through.
+      for (let c = o.x1 + 1; c < o.x2 - 1; c++) cells[o.y1 * cols + c] = " ";
       const text = truncateDisplay(label, w - 2);
       let tw = 0;
       for (const ch of text) {
@@ -506,8 +518,10 @@ export function asciiRender(
         tw += cw;
       }
     } else {
-      // Too small to frame: write the label starting at the box's left edge.
+      // Too small to frame: write the label starting at the box's left edge (clear its span).
       const text = truncateDisplay(label, Math.max(2, cols - o.x1));
+      const clearTo = Math.min(cols, o.x1 + text.length + 1);
+      for (let c = o.x1; c < clearTo; c++) cells[o.y1 * cols + c] = " ";
       let tw = 0;
       for (const ch of text) {
         const cw = charWidth(ch);

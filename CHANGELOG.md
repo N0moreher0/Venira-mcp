@@ -4,6 +4,15 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+### ASCII Vision v2 bug fixes (2026-12-05)
+
+- **Colors block dedupe + cap**: group elements by their exact (bg, fg) pairing, sort, cap at
+  12 pairings with a "…N more suppressed" trailer. A dark theme with 60 near-identical
+  controls no longer floods the output.
+- **Label span clearing**: framed and unframed element labels clear their grid span before
+  writing, so a sibling's earlier text no longer shows through an overlapping box.
+
+
 ### ASCII Vision output format v2 - box-drawing, #ID labels, compact Colors block (2026-12-05)
 
 - **Unicode box-drawing** `┌ ─ ┐ │ └ ┘` replaces ASCII `+ - |` for element frames, so border

@@ -115,3 +115,16 @@
 - Verified vs the spec example (red #DC2626/#FFFFFF, blue #2563EB/#FFFFFF, active #1D4ED8);
   default search box correctly filtered. 1080p render still ~3ms. verify 558 green.
 - Commit: feat(screen): ascii vision v2 - box-drawing frames, #ID role labels, compact colors
+
+## Chat 10 - ASCII v2 bug fixes from live screen (2026-12-05)
+- Live 66-element screen exposed 2 issues in the v2 format, both fixed:
+  1. Colors block flooded (50 lines) on a dark theme where ~40 bookmarks share the same
+     #343B4D bg. Fix: buildColorsBlock now groups by exact (bg,fg) pairing, sorts, caps at
+     12 pairings, and appends "…N more pairing(s) suppressed". Default-styled controls
+     (within 30 RGB of Base) are still dropped.
+  2. Sibling label overlap in a dense tab strip: a later-drawn element's label did not clear
+     the earlier sibling's text that spilled into its box. Fix: both the framed and the
+     unframed label paths clear their span before writing.
+- Tab-strip density (7 tabs squeezed into 1-2 grid rows at 100x28) is a physical limit of the
+  grid, not a bug - left as-is.
+- verify 558 green. Commit: fix(screen): ascii colors dedupe/cap + label span clearing
