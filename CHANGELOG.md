@@ -4,6 +4,13 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+### `screen_act` drag (2026-12-14)
+
+- **New action `drag`**: press the real mouse at `element_id` or `x`/`y`, move in `steps` (default 20, 2-120) after a `hold_ms` pause (default 120, max 3000), release at `to_element_id` or `to_x`/`to_y`. `button` is `left` or `right`. Moves are real `SendInput` mouse-move events with the button held, so apps that need `WM_MOUSEMOVE` while pressed (sliders, canvases, drag and drop) see a normal drag. The button is released in a `finally`, and pressing Escape aborts the move.
+- Needs `stealth: "off"`; in `auto` the chain stops with `[screen_stealth_unsupported]`. The stale-ID guard checks both the start and the end element. Windows only: other backends answer `[screen_unsupported]`.
+- Approval binding already hashes the whole action list, so a drag chain gets its own approval subject.
+- Manual smoke: `npx tsx scripts/smoke-drag.ts` opens a WinForms window, drags across it and compares the press and release points.
+
 ### Screen v3 - background capture, stale-ID guard, stealth act (2026-12-05)
 
 - **`screen_inspect` `hwnd`**: capture one window directly with `PrintWindow(PW_RENDERFULLCONTENT)`,

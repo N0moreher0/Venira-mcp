@@ -200,7 +200,7 @@ export const SDK_HELP_GROUPS: readonly { topic: string; title: string; entries: 
     title: "Screen vision + host control",
     entries: [
       { name: "screen_inspect", signature: 'raw("screen_inspect", { window_title?, monitor_index?, crop_box?, zoom_element_id?, confidence_threshold?, iou_threshold?, max_elements?, skip_if_unchanged? })', doc: "Capture the screen and return numbered UI elements (id, click_at, box). The marked-up image comes with the MCP tool only." },
-      { name: "screen_act", signature: 'raw("screen_act", { actions: [{ type: \"click\", element_id? } | { type: \"type\", text } | { type: \"hotkey\", keys } | { type: \"scroll\", direction } | { type: \"wait\", ms }], verify_after? })', doc: "Run mouse and keyboard actions on the host screen, then report the change (diff_percent)." },
+      { name: "screen_act", signature: 'raw("screen_act", { actions: [{ type: \"click\", element_id? } | { type: \"type\", text } | { type: \"hotkey\", keys } | { type: \"scroll\", direction } | { type: \"drag\", element_id? | x,y, to_element_id? | to_x,to_y, steps?, hold_ms? } | { type: \"wait\", ms } | { type: \"wait_for\", label, timeout_ms? }], snap_id?, stealth?: \"auto\"|\"off\", verify_after? })', doc: "Run mouse and keyboard actions on the host screen, then report the change (diff_percent). snap_id guards against stale elements; stealth auto never moves the mouse (accessibility pattern only), off uses the real mouse. wait_for polls until a label appears (popup check). drag presses, moves and releases the real mouse and needs stealth \"off\" (so do right_click and double_click)." },
     ],
   },
   {

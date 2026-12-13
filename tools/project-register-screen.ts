@@ -84,6 +84,21 @@ const scrollAction = z.object({
   amount: z.number().int().min(1).max(50).optional().describe("Scroll steps (default 3)."),
 });
 
+const coord = (max: number) => z.number().int().min(0).max(max);
+
+const dragAction = z.object({
+  type: z.literal("drag").describe("Press, move in steps, release with the real mouse (needs stealth \"off\")."),
+  element_id: z.number().int().min(1).max(10000).optional().describe("Start element id (or give x/y)."),
+  x: coord(100000).optional().describe("Start x, global physical."),
+  y: coord(100000).optional().describe("Start y."),
+  to_element_id: z.number().int().min(1).max(10000).optional().describe("End element id (or give to_x/to_y)."),
+  to_x: coord(100000).optional().describe("End x."),
+  to_y: coord(100000).optional().describe("End y."),
+  button: z.enum(["left", "right"]).optional().describe("Mouse button (default left)."),
+  steps: z.number().int().min(2).max(120).optional().describe("Move steps (default 20)."),
+  hold_ms: z.number().int().min(0).max(3000).optional().describe("Pause after pressing (default 120)."),
+});
+
 const waitAction = z.object({
   type: z.literal("wait").describe("Wait for the UI to react."),
   ms: z.number().int().min(0).max(60000).describe("How long to wait, in milliseconds."),
@@ -101,6 +116,7 @@ const actionSchema = z.discriminatedUnion("type", [
   typeAction,
   hotkeyAction,
   scrollAction,
+  dragAction,
   waitAction,
   waitForAction,
 ]);
@@ -180,6 +196,19 @@ function actionsFrom(args: Record<string, unknown>): ActionCommand[] {
           type: "scroll",
           direction: String(item.direction ?? "down") as "up" | "down" | "left" | "right",
           amount: optionalNumber(item.amount),
+        };
+      case "drag":
+        return {
+          type: "drag",
+          elementId: optionalNumber(item.element_id),
+          x: optionalNumber(item.x),
+          y: optionalNumber(item.y),
+          toElementId: optionalNumber(item.to_element_id),
+          toX: optionalNumber(item.to_x),
+          toY: optionalNumber(item.to_y),
+          button: item.button === "right" ? "right" : "left",
+          steps: optionalNumber(item.steps),
+          holdMs: optionalNumber(item.hold_ms),
         };
       case "wait_for":
         return {

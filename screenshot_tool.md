@@ -10,7 +10,8 @@ A missing OS helper returns [screen_unsupported].
 
 ## Tools
 - screen_inspect: capture, then return numbered UI elements (a11y or edge detection) and a marked JPEG. include_image=false returns the map without the image (cheaper for repeated checks); crop_box / max_output_width / jpeg_quality keep the image small. skip_if_unchanged skips work on an unchanged screen. diff_elements=true returns only added/changed/removed against the previous capture of the same window_title (first call = baseline; the baseline is kept per target, max 8). ocr_fallback runs Windows.Media.Ocr (auto = only when UIA found nothing) for UIA-blind screens; OCR lines carry text_source=ocr.
-- screen_act: up to 40 actions (click, double_click, right_click, type, hotkey, scroll, wait, wait_for), then a verify capture.
+- screen_act: up to 40 actions (click, double_click, right_click, drag, type, hotkey, scroll, wait, wait_for), then a verify capture.
+- drag: presses the real mouse at the start (`element_id` or `x`/`y`), moves in `steps` (default 20, max 120) with a short `hold_ms` pause (default 120) and releases at the end (`to_element_id` or `to_x`/`to_y`). `button` is `left` (default) or `right`. It needs `stealth: "off"` (no accessibility pattern can drag), the button is always released even if the move fails, and the user's Escape key aborts the move. Windows only for now; macOS / Linux answer `[screen_unsupported]`.
 - wait_for polls a capture until an element label containing `label` appears: one call replaces the inspect -> wait -> inspect round trips. On timeout it fails with [screen_wait_timeout] and the last element map, so the chain state is visible.
 
 ## Approval (lib/screen-policy.ts)
@@ -294,7 +295,7 @@ So `stealth: "auto"` has exactly one path. When the control exposes no accessibi
 
 **What still works in stealth mode:** hotkeys, `wait`, `wait_for`, and typing into a control
 that exposes the value pattern. What needs the mouse: `scroll` (the wheel is real input),
-`right_click` and `double_click` (no accessibility pattern exists for them), and every click
+`right_click`, `double_click` and `drag` (no accessibility pattern exists for them), and every click
 on a control without a pattern.
 
 **macOS / Linux:** no accessibility patterns → `stealth: "auto"` cannot act on a control and
