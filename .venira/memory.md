@@ -1,5 +1,10 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: thu RapidOCR (chua tich hop vao screen_inspect)
+- .tmp-ocr/v (venv, rapidocr 3.10.1 + onnxruntime), r.py/r2.py; anh Orca 960x1080.
+- PP-OCRv6 SMALL: 6.8 s, 72 dong, giu duoc dau "đ","ư", con mat nhieu dau. v5 latin MOBILE: 13.6 s, mat đ/ư. v6 MEDIUM: 92 s, khong dang.
+- So do khi p.py (PaddleOCR cua chat truoc) con treo (PID 24820, ~600 MB) nen toc do co the bi keo cham.
+
 ## 2026-12-23 (chat 18): screen process + OCR - XONG
 - screen_inspect: them process, list_windows; OCR gop khi a11y < 6, doc anh da chup; helper OCR viet lai bang WinRT (ban C# cu chua tung chay).
 - Test live: chrome 189 phan tu, Orca ocr_fallback=on +24 dong. Can restart MCP.
