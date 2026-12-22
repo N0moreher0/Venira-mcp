@@ -1,5 +1,10 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: model rec tieng Viet co san - chua can train
+- HF sirimiri/vocr-models-ppv6-v3 (PP-OCRv6 small, inference.onnx + dict/vi_vietnam.txt) trong .tmp-ocr/vi6: anh Orca 6.65 s, 67 dong, dau tieng Viet va code rat tot (loi nho: "/fx"->"/x", dinh chu). Script .tmp-ocr/cmp.py. CHUA ghi license -> chua dong goi vao repo.
+- antialberteinstein/PP-OCRv6-small-rec-vi (Apache-2.0): train tu don, dinh chu tren dong day.
+- User muon fine-tune bang Colab (tabhand); cho quyet dinh sau khi xem ket qua. Buoc ke: toi uu toc do, gan vao screen_inspect.
+
 ## 2026-12-23: fine-tune rec cho tieng Viet (moi phan tich)
 - Dict rec thieu chu Viet: PP-OCRv6 small/medium thieu 88/134, latin v5 thieu 99/134 (script .tmp-ocr/dict.py) -> nguyen nhan mat dau.
 - Huong: fine-tune bang PaddleOCR voi dict mo rong + anh chu man hinh tong hop, export ONNX, nap vao RapidOCR.
