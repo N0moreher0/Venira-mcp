@@ -1,5 +1,10 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: thu VietOCR ONNX (vgg_seq2seq) - chua tich hop
+- Model: github duchoa1297/vietocr-onnx release ocr-v1 (SHA-256 khop README) trong .tmp-ocr/vi; script .tmp-ocr/vo.py (det PP-OCRv6 small + VietOCR).
+- Anh Orca: det 2 s + rec 13 s, 78 dong, dau tieng Viet tot; tieng Anh/code/duong dan sai nhieu hon. Chua thu vgg_transformer.
+- De xuat: lai 2 model (PP-OCRv6 cho Anh/code, VietOCR cho dong tieng Viet) + gom batch de giam thoi gian.
+
 ## 2026-12-23: thu RapidOCR (chua tich hop vao screen_inspect)
 - .tmp-ocr/v (venv, rapidocr 3.10.1 + onnxruntime), r.py/r2.py; anh Orca 960x1080.
 - PP-OCRv6 SMALL: 6.8 s, 72 dong, giu duoc dau "đ","ư", con mat nhieu dau. v5 latin MOBILE: 13.6 s, mat đ/ư. v6 MEDIUM: 92 s, khong dang.
