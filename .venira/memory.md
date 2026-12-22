@@ -1,5 +1,8 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: bench2 chi EN+VI (.tmp-ocr/bench2.py, 160 dong)
+- CER vi/en: stock 13.2/0.54%; sirimiri 0.19/1.05%; lai 0.19/0.63% (doc lai 79/160 dong). Toc do lan nay nhieu, khong tin.
+
 ## 2026-12-23: bench model tieng Viet (.tmp-ocr/bench.py, 120 dong tong hop)
 - CER vi: sirimiri 0.19% (dung ca dong 91%), stock v6 small 13.2%, antialb 9.8%, vietocr 10.5%. CER code: stock 0.98%, sirimiri 4.2% (mat "_", "\\"), vietocr 15.9%.
 - Rec sirimiri 61 ms/dong. So do det/full tren anh Orca: .tmp-ocr/speed.log.
