@@ -29,6 +29,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import zlib from "node:zlib";
 import { envFlag } from "../lib/env.js";
+import { externalOcr, externalOcrConfig } from "./ocr-external.js";
 
 // ---------------------------------------------------------------------------
 // Block 1 - types and the module-scope session cache
@@ -2141,6 +2142,23 @@ class WindowsBackend implements ScreenBackend {
     return Array.isArray(reply.windows) ? (reply.windows as WindowInfo[]) : [];
   }
   async ocr(x: number, y: number, w: number, h: number, maxLines: number, image?: Raster): Promise<OcrLine[]> {
+    const external = image ? externalOcrConfig() : null;
+    if (image && external) {
+      const png = tempPng();
+      try {
+        await fs.writeFile(png, pngEncode(image));
+        const found = await externalOcr(external, png, maxLines);
+        return found.map((l) => ({
+          box: [x + Math.round(l.x), y + Math.round(l.y), x + Math.round(l.x + l.w), y + Math.round(l.y + l.h)] as [number, number, number, number],
+          text: l.t,
+          confidence: l.c,
+        }));
+      } catch {
+        // Broken or slow external engine: fall through to Windows.Media.Ocr.
+      } finally {
+        await fs.rm(png, { force: true });
+      }
+    }
     // The worker probes the host on the first call and memoizes the answer, so hosts without a
     // WinRT bridge (or without OCR language packs) fail fast after the first attempt.
     if (this.ocrUnavailable) {

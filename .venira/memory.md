@@ -1,5 +1,9 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: gan model OCR fine-tune vao screen_inspect - XONG (cho restart)
+- tools/ocr-external.ts (worker RapidOCR, loi/timeout -> WinRT); bat bang ~/.venira/ocr.json {python, model}. Dang tro toi .tmp-ocr/v va .tmp-ocr/quick/rec_vi.onnx (dung xoa .tmp-ocr).
+- shot.jpg: lan dau ~18 s, sau ~6 s. Buoc ke: test live, giam thoi gian.
+
 ## 2026-12-23: fine-tune quick (40k x 3) XONG
 - acc 93.3%; model .tmp-ocr/quick/rec_vi.onnx (Drive venira_ocr/quick/result.zip; rclone remote gdrive: trong WSL Ubuntu).
 - bench_ft.py CER vi/en/code: finetune 0.74/0.48/1.31; sirimiri 0.19/1.05/4.21; stock 13.2/0.54/0.98. ~71 ms/dong. Loi con lai: nham dau tieng Viet (ấ/ắ, ể/ễ).
@@ -74,12 +78,4 @@
 - Commit 8845237 (da push origin/main): control khong co AutomationId (Chromium, WinUI) tim bang vi tri click (InvokeLocator {x,y,name,role}), chi nhan cung role + name; khong khop -> screen_stealth_unsupported voi thong diep dung nguyen nhan. File: tools/screenshot.ts, lib/error-codes.ts, scripts/test-screen-v3.ts. build exit 0, test:screen-v3 pass, npm run verify 558 passed.
 - E2E sau restart (Chrome that, window_title "Google Chrome", khong activate): click nut "Xem thong tin trang web" stealth auto -> detail "stealth invoke", popup mo, dong lai bang click stealth nut "Dong" (chuot khong bi chiem). ListItem (khong co pattern) -> screen_stealth_unsupported voi thong diep moi dung; snap cu -> screen_stale_element. Deu dung.
 - Luu y: snap_id chon dung snapshot moi nhat; monitor va window co id khac nhau. npm run verify mat ~5 phut: chay background + shell_status (foreground bi timeout 4 phut).
-
-## 2026-12-05 (chat 12): cat tier 2-3 triet de - XONG (CHUA COMMIT)
-- Context: chat truoc (TUI OpenCode) chon phuong an chat tier 2-3 triet de, roi chet vi loi 50110 insufficient balance giua chung. Code da patch nua duong, chua verify.
-- Kiem tra code that: worker KHONG con lenh post / click_restore; engine chi con mot duong stealth (accessibility pattern) + duong chuot cho stealth off. Tier 2-3 da cat that trong code.
-- Sua tiep 5 file cho khop code: lib/error-codes.ts (hint + title cua screen_act_failed bo tu tier), tools/screenshot.ts (comment lastTargetHwnd), CHANGELOG.md (runtime id -> automation id, bo post / click_restore), screenshot_tool.md (danh sach worker commands, budget 12 440 -> 12 732 B, row error codes + session cache).
-- Verify tren may host: npm run build (tsc) exit 0; npm run verify -> 558 checks passed, chay 2 lan (truoc va sau khi sua doc). test:screen-v3, test:screen-policy, test:schema-budget (minimal 12 732 B), test:minimal-mode deu xanh.
-- Snapshot: snap-20261205-012954-826b77 (truoc khi sua doc). CHUA COMMIT - worktree van dirty cho ca lat Screen v3.
-- Bai moc thao: venira.edit voi array nhieu file la ALL-OR-NOTHING - 1 edit fail thi moi file bi restore, khong con gi thay doi. Edit tung file mot de biet file nao lech. Replace ky tu dac biet (chi ~, em dash) se lam old_text khong match.
 
