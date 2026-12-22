@@ -6,6 +6,8 @@ import type { ToolResult } from "../lib/output.js";
 import { config, flag01, reason_ } from "./project-schema.js";
 import {
   inspectScreenUI,
+  listScreenWindows,
+  resolveProcessWindow,
   interactWithUI,
   toVisionMap,
 } from "./screenshot.js";
@@ -130,6 +132,7 @@ function optionalNumber(value: unknown): number | undefined {
 function captureOptionsFrom(args: Record<string, unknown>): CaptureOptions {
   const options: CaptureOptions = {};
   if (typeof args.window_title === "string") options.windowTitle = args.window_title;
+  if (typeof args.process === "string" && args.process) options.process = args.process;
   if (typeof args.monitor_index === "number") options.monitorIndex = args.monitor_index;
   if (Array.isArray(args.crop_box) && args.crop_box.length === 4) {
     const [x1, y1, x2, y2] = args.crop_box as number[];
@@ -241,7 +244,22 @@ export async function runScreenInspect(
 ): Promise<ScreenToolResult> {
   const requestId = newRequestId();
   const started = Date.now();
-  const result = await inspectScreenUI(captureOptionsFrom(args));
+  const options = captureOptionsFrom(args);
+  try {
+    if (args.list_windows === true) {
+      const windows = await listScreenWindows(options.process, options.windowTitle);
+      const listed = buildEnvelope(
+        "screen_inspect",
+        { status: "completed", result: { kind: "screen_inspect", data: { windows } } },
+        { requestId, elapsedMs: Date.now() - started },
+      );
+      return { content: [{ type: "text", text: stringify(listed) }] };
+    }
+    if (options.process && !options.hwnd) options.hwnd = await resolveProcessWindow(options.process, options.windowTitle);
+  } catch (error) {
+    return screenError(error as Error, requestId, started);
+  }
+  const result = await inspectScreenUI(options);
   const map = toVisionMap(result);
   const data = {
     ...map,
@@ -437,6 +455,8 @@ export function registerScreenTools(server: McpServer): void {
           .max(200)
           .optional()
           .describe("Substring of the window title to capture; empty captures the whole monitor."),
+        process: z.string().max(80).optional().describe("Process name, e.g. chrome."),
+        list_windows: flag01.optional().describe("List windows only."),
         monitor_index: z
           .number()
           .int()
@@ -497,11 +517,11 @@ export function registerScreenTools(server: McpServer): void {
           .describe("Attach the marked screenshot as an image block (default true). Set false for a text-only element map when you do not need to see the screen - far cheaper on repeated checks."),
         diff_elements: flag01
           .optional()
-          .describe("Return only the added/changed/removed elements against the previous capture of the same target, instead of the full list. First call is the baseline. Cuts the JSON size by 80-90% on moving UIs (progress bars, clocks)."),
+          .describe("Return only changes since the previous capture."),
         ocr_fallback: z
           .enum(["auto", "on", "off"])
           .optional()
-          .describe("Windows.Media.Ocr text detection for UIA-blind screens: auto (default) runs it only when the accessibility tree found nothing, on always merges OCR lines, off disables it."),
+          .describe("OCR: auto (default, when few controls found), on, off."),
         ascii: flag01
           .optional()
           .describe("Render the frame as a character grid (ascii_art + grid_meta + color_regions) instead of the JPEG image block, for text-only models. Also on when VENIRA_TEXT_ONLY_VISION=1."),
@@ -533,7 +553,7 @@ export function registerScreenTools(server: McpServer): void {
           .min(1)
           .max(2147483647)
           .optional()
-          .describe("Capture this native window directly (Windows), even when another window covers it or it is minimized. Use when the title is ambiguous."),
+          .describe("Window handle to capture (Windows)."),
         reason: reason_,
       },
     },

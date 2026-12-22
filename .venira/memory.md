@@ -1,5 +1,19 @@
 # venira-mcp - handoff note
 
+## 2026-12-23 (chat 18): screen process + OCR - XONG
+- screen_inspect: them process, list_windows; OCR gop khi a11y < 6, doc anh da chup; helper OCR viet lai bang WinRT (ban C# cu chua tung chay).
+- Test live: chrome 189 phan tu, Orca ocr_fallback=on +24 dong. Can restart MCP.
+- Con lai: S3 (role Text/Custom/Document, macOS/Linux); OCR tieng Viet mat dau (chua co pack vi). test:memory 5 fail do code memory chua commit cua chat khac.
+
+## 2026-12-23 (chat 17): screen_* nhieu app - buoc 1 XONG, DA PUSH
+- WakeChromium + Get-ControlsAwake trong WIN_WORKER_SOURCE (tools/screenshot.ts, chuoi JSON 1 dong: parse/stringify de sua). Test Edge moi: 10/10 link + nut. test:screen-v3 pass. Can restart MCP de nap dist.
+- Con lai de xuat: target theo process/list windows; bat OCR khi a11y qua it; them role (Text, Custom, Document); macOS/Linux chua dong toi.
+
+## 2026-12-23 (chat 17): gom skill con 1 - XONG, DA PUSH
+- Repo plugin G:\Venira\Venira-mcp-skills: chi con skills/venira-coding-workflow (day du), xoa add-tool/debug-ci/git-pr/memory, plugin 2.0.0; check-skills pass. AGENTS.md/GEMINI.md cua server da dong bo.
+- Chua commit (khong phai cua chat nay): Update-venira-mcp.txt, scripts/test-memory.ts, tools/project-memory.ts, Update-npcgame-map.txt, scripts/smoke-screen-v3.ts.
+- Con lai: user upload lai venira-mcp.plugin vao app.
+
 ## 2026-12-14 (chat 16): screen_act `drag` + doc SDK - XONG, DA COMMIT
 - User muon AI bam/test nhu nguoi dung that: dung chuot that (stealth:"off") va them keo-tha. KHONG dua lai PostMessage/SendInput toi hwnd (tier 2 da cat o chat 12, app bo qua post message).
 - Them action `drag` {element_id|x,y -> to_element_id|to_x,to_y, button left|right, steps 2-120 (20), hold_ms 0-3000 (120)}. Worker Windows: C# W.Drag (SetCursorPos + SendInput move co nut giu, release trong finally, Escape huy) + lenh PS 'drag'; ScreenBackend.drag? (chi Windows; macOS/Linux -> [screen_unsupported]); stealth auto -> [screen_stealth_unsupported] kem goi y stealth:"off"; stale guard kiem ca element dau va cuoi. Files: tools/screenshot.ts, tools/project-register-screen.ts, tools/project-docs.ts, lib/sdk-registry.ts (cung sua doc screen_act: snap_id, stealth, wait_for), screenshot_tool.md, CHANGELOG.md.

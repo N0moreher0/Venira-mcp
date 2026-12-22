@@ -4,6 +4,16 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+### `screen_inspect` process target and OCR (2026-12-23)
+
+- New `process` (resolve a window by process name; several matches are listed, never guessed) and `list_windows`. Windows only.
+- OCR now also merges when accessibility returns fewer than 6 elements, and reads the captured frame instead of the desktop.
+- Fixed: the OCR helper called a non-existent .NET API and never ran; rewritten on WinRT.
+
+### `screen_inspect` Chromium / Electron wake (2026-12-23)
+
+- First scan of a `Chrome_*` window now wakes its renderer accessibility tree and rescans until the element count stops growing (max 3 x 400 ms, once per window per worker). Before, Electron apps answered with only Minimize / Maximize / Close. Windows only.
+
 ### `screen_act` drag (2026-12-14)
 
 - **New action `drag`**: press the real mouse at `element_id` or `x`/`y`, move in `steps` (default 20, 2-120) after a `hold_ms` pause (default 120, max 3000), release at `to_element_id` or `to_x`/`to_y`. `button` is `left` or `right`. Moves are real `SendInput` mouse-move events with the button held, so apps that need `WM_MOUSEMOVE` while pressed (sliders, canvases, drag and drop) see a normal drag. The button is released in a `finally`, and pressing Escape aborts the move.
