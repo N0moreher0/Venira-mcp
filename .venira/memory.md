@@ -1,8 +1,8 @@
 # venira-mcp - handoff note
 
-## 2026-12-23: cai Colab CLI trong WSL Debian - BI CHAN
-- / cua Debian o emergency_ro (ext4 loi dirblock checksum, inode 66794). Can e2fsck (cho user dong y) hoac cai distro moi. C: con ~11 GB.
-- uv/google-colab-cli chua cai duoc; CLI chinh thuc chi Linux/macOS.
+## 2026-12-23: Colab CLI - DA CAI trong distro Ubuntu moi (F:\\WSL-Ubuntu, user root)
+- Goi: wsl -d Ubuntu -u root; colab o /root/.local/bin; da co SSH key. Chua dang nhap Google.
+- Debian (F:\\WSL) van emergency_ro, chua sua. docker-desktop tren C: chi ~0.1 GB.
 
 ## 2026-12-23: full train OCR tieng Viet - DA DUNG theo yeu cau user (~step 900, chua co checkpoint epoch)
 - Da them Drive backup + resume + --quick vao script (upload len Colab), dang cho user cap quyen drive.mount; sau do chay --quick. Truoc do: chon (ban nhanh 40k x 3 hay giu 240k x 8).
