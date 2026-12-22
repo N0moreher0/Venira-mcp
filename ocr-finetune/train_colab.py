@@ -1,14 +1,39 @@
 """Fine-tune PP-OCRv6 small rec for Vietnamese + English screen text. Run on Colab GPU.
 python train_colab.py --smoke   (quick end-to-end check)
+python train_colab.py --quick   (40k images x 3 epochs trial)
 python train_colab.py           (full run)
+Mount Drive first (from google.colab import drive; drive.mount('/content/drive')): checkpoints are copied to
+MyDrive/venira_ocr/<mode> and the same command resumes from them on a new runtime.
 """
-import argparse, os, random, subprocess as sp, sys, unicodedata, glob, zipfile
+import argparse, os, random, subprocess as sp, sys, unicodedata, glob, zipfile, shutil, threading, time
 os.environ["USE_TORCH"]="0"  # paddle-gpu breaks Colab torch; datasets must not import it
-ap=argparse.ArgumentParser(); ap.add_argument("--smoke",action="store_true"); A=ap.parse_args()
-W="/content/ocr"; R=W+"/PaddleOCR"; D=W+("/data_smoke" if A.smoke else "/data"); OUT=W+("/out_smoke" if A.smoke else "/out")
+ap=argparse.ArgumentParser(); ap.add_argument("--smoke",action="store_true"); ap.add_argument("--quick",action="store_true"); A=ap.parse_args()
+MODE="smoke" if A.smoke else "quick" if A.quick else "full"; SUF="" if MODE=="full" else "_"+MODE
+W="/content/ocr"; R=W+"/PaddleOCR"; D=W+"/data"+SUF; OUT=W+"/out"+SUF
 os.makedirs(D+"/img",exist_ok=True); os.makedirs(OUT,exist_ok=True)
 def sh(c,cwd=None): print("+",c,flush=True); sp.run(c,shell=True,check=True,cwd=cwd)
 sh("nvidia-smi")
+
+# Drive backup: checkpoints survive a lost runtime
+DRIVE="/content/drive/MyDrive"
+KEEP=DRIVE+"/venira_ocr/"+MODE if os.path.isdir(DRIVE) else None
+if not KEEP and not A.smoke: sys.exit("Google Drive is not mounted: run drive.mount('/content/drive') in a cell first")
+if KEEP: os.makedirs(KEEP,exist_ok=True)
+def backup(min_age=20):
+    if not KEEP: return
+    for f in glob.glob(OUT+"/latest.*")+glob.glob(OUT+"/best_accuracy.*")+[OUT+"/train.log"]:
+        try:
+            st=os.stat(f); dst=KEEP+"/"+os.path.basename(f)
+            if time.time()-st.st_mtime<min_age: continue  # still being written
+            if os.path.exists(dst) and os.path.getmtime(dst)>=st.st_mtime: continue
+            shutil.copy2(f,dst+".tmp"); os.replace(dst+".tmp",dst); print("saved to Drive:",os.path.basename(f),flush=True)
+        except OSError as e: print("Drive backup Error:",f,e,flush=True)
+def backup_loop():
+    while True: time.sleep(30); backup()
+if KEEP and not os.path.exists(OUT+"/latest.pdparams") and os.path.exists(KEEP+"/latest.pdparams"):
+    for f in glob.glob(KEEP+"/*"):
+        if not f.endswith((".tmp",".zip")): shutil.copy2(f,OUT+"/"+os.path.basename(f))
+    print("restored checkpoint from Drive",flush=True)
 if not os.path.exists(W+"/.setup_ok"):
     sh("pip -q install paddlepaddle-gpu==3.3.1 -i https://www.paddlepaddle.org.cn/packages/stable/cu126/")
     if not os.path.exists(R): sh("git clone --depth 1 -b v3.7.0 https://github.com/PaddlePaddle/PaddleOCR "+R)
@@ -33,7 +58,7 @@ print("dict",len(old),"->",len(new),flush=True)
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 from datasets import load_dataset
 random.seed(7)
-NTR,NVA=(2000,300) if A.smoke else (240000,4000)
+NTR,NVA={"smoke":(2000,300),"quick":(40000,1000),"full":(240000,4000)}[MODE]
 allowed=set(new)|{" "}
 def chunks(lang,n):
     got=0
@@ -78,13 +103,13 @@ import yaml
 C=yaml.safe_load(open(R+"/configs/rec/PP-OCRv6/PP-OCRv6_small_rec.yml",encoding="utf-8"))
 G=C["Global"]
 G.update(character_dict_path=W+"/dict_vi.txt",pretrained_model=W+"/init",save_model_dir=OUT,use_space_char=True,
-         epoch_num=1 if A.smoke else 8,save_epoch_step=1,eval_batch_step=[0,20 if A.smoke else 2000],print_batch_step=10 if A.smoke else 100,distributed=False)
-C["Optimizer"]["lr"].update(learning_rate=0.0001,warmup_epoch=0 if A.smoke else 1)
+         epoch_num={"smoke":1,"quick":3,"full":8}[MODE],save_epoch_step=1,eval_batch_step=[0,{"smoke":20,"quick":400,"full":2000}[MODE]],print_batch_step=10 if A.smoke else 100,distributed=False)
+C["Optimizer"]["lr"].update(learning_rate=0.0001,warmup_epoch=1 if MODE=="full" else 0)
 for k,n in (("Train","train"),("Eval","val")):
     C[k]["dataset"].update(data_dir=D,label_file_list=[D+"/"+n+".txt"]); C[k]["loader"]["num_workers"]=2
 if "sampler" in C["Train"]: C["Train"]["sampler"]["first_bs"]=96
 C["Train"]["loader"]["batch_size_per_card"]=96
-cfg=W+("/cfg_smoke.yml" if A.smoke else "/cfg.yml"); yaml.safe_dump(C,open(cfg,"w",encoding="utf-8"),allow_unicode=True)
+cfg=W+"/cfg"+SUF+".yml"; yaml.safe_dump(C,open(cfg,"w",encoding="utf-8"),allow_unicode=True)
 
 # 4. widen the vocabulary layers and keep every old class weight
 sys.path.insert(0,R); os.chdir(R)
@@ -121,7 +146,10 @@ paddle.save(state,W+"/init.pdparams"); del model
 paddle.device.cuda.empty_cache()
 
 # 5. train, export, convert, package
-sh("python tools/train.py -c "+cfg, R)
+resume=" -o Global.checkpoints="+OUT+"/latest" if os.path.exists(OUT+"/latest.pdparams") else ""
+threading.Thread(target=backup_loop,daemon=True).start()
+try: sh("python tools/train.py -c "+cfg+resume, R)
+finally: backup(0)
 best=OUT+"/best_accuracy"
 if not os.path.exists(best+".pdparams"): best=OUT+"/latest"
 # export/convert in a py3.12 venv: paddle2onnx has no py3.13 wheel and rejects fine-tuned models exported by paddle 3.3
@@ -130,8 +158,9 @@ sh("/content/exp312/bin/python tools/export_model.py -c %s -o Global.pretrained_
 sh("/content/exp312/bin/paddle2onnx --model_dir %s/inference --model_filename inference.json --params_filename inference.pdiparams --save_file %s/rec_vi.onnx"%(OUT,OUT))
 import onnx
 m=onnx.load(OUT+"/rec_vi.onnx"); meta=m.metadata_props.add(); meta.key="character"; meta.value="\n".join(new); onnx.save(m,OUT+"/rec_vi.onnx")
-with zipfile.ZipFile(W+("/result_smoke.zip" if A.smoke else "/result.zip"),"w") as z:
+with zipfile.ZipFile(W+"/result"+SUF+".zip","w") as z:
     z.write(OUT+"/rec_vi.onnx","rec_vi.onnx"); z.write(W+"/dict_vi.txt","dict_vi.txt")
     for f in (OUT+"/train.log",best+".pdparams"):
         if os.path.exists(f): z.write(f,os.path.basename(f))
+if KEEP: shutil.copy2(W+"/result"+SUF+".zip",KEEP+"/result.zip"); print("result.zip copied to Drive",flush=True)
 print("DONE",flush=True)
