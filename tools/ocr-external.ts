@@ -29,6 +29,16 @@ export function externalOcrConfig(): { python: string; model: string } | null {
   }
 }
 
+// EN/VI are the supported languages: the recognizer turns icons into Han or enclosed
+// glyphs, so drop those when they stand alone. Runs of two or more Han characters are kept.
+const LONE_HAN = /(?<!\p{Script=Han})\p{Script=Han}(?!\p{Script=Han})/gu;
+const LEADING_ICON = /^\s*[\u2460-\u24ff\u2600-\u27bf]\s*(?=[\p{Script=Latin}\p{N}]|$)/u;
+
+export function cleanOcrText(text: string): string {
+  const out = text.replace(LONE_HAN, "").replace(LEADING_ICON, "");
+  return out === text ? text : out.replace(/\s{2,}/g, " ").trim();
+}
+
 type Pending = { resolve: (lines: ExternalOcrLine[]) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 let child: ChildProcessWithoutNullStreams | null = null;
 let idle: NodeJS.Timeout | null = null;
@@ -62,7 +72,7 @@ function start(cfg: { python: string; model: string }): ChildProcessWithoutNullS
     pending.delete(msg.id as number);
     clearTimeout(p.timer);
     if (msg.error) p.reject(new Error("external OCR: " + msg.error));
-    else p.resolve(msg.lines ?? []);
+    else p.resolve((msg.lines ?? []).map((l) => ({ ...l, t: cleanOcrText(l.t) })).filter((l) => l.t));
   });
   // The worker must never keep the server alive; a pending request's timer does that.
   proc.unref();
