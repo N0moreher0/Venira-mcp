@@ -1,5 +1,15 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: cai Colab CLI trong WSL Debian - BI CHAN
+- / cua Debian o emergency_ro (ext4 loi dirblock checksum, inode 66794). Can e2fsck (cho user dong y) hoac cai distro moi. C: con ~11 GB.
+- uv/google-colab-cli chua cai duoc; CLI chinh thuc chi Linux/macOS.
+
+## 2026-12-23: full train OCR tieng Viet - DA DUNG theo yeu cau user (~step 900, chua co checkpoint epoch)
+- Da them Drive backup + resume + --quick vao script (upload len Colab), dang cho user cap quyen drive.mount; sau do chay --quick. Truoc do: chon (ban nhanh 40k x 3 hay giu 240k x 8).
+- Notebook drive/1AeJc57mj-Zr45BqMMT29fbA-nZbNRZeW, script ocr-finetune/train_colab.py (da push 772616f). Smoke EXIT 0; full 240k anh/8 epoch, log /content/full.log.
+- Xong tai /content/ocr/result.zip ngay (mat khi runtime ngat, chua co resume).
+- Export/convert chay trong venv py3.12 voi paddle 3.2.1; USE_TORCH=0. Go lenh Colab bi tu chen ngoac: gui qua base64.
+
 ## 2026-12-23: bench2 chi EN+VI (.tmp-ocr/bench2.py, 160 dong)
 - CER vi/en: stock 13.2/0.54%; sirimiri 0.19/1.05%; lai 0.19/0.63% (doc lai 79/160 dong). Toc do lan nay nhieu, khong tin.
 
@@ -68,11 +78,3 @@
 - Snapshot: snap-20261205-012954-826b77 (truoc khi sua doc). CHUA COMMIT - worktree van dirty cho ca lat Screen v3.
 - Bai moc thao: venira.edit voi array nhieu file la ALL-OR-NOTHING - 1 edit fail thi moi file bi restore, khong con gi thay doi. Edit tung file mot de biet file nao lech. Replace ky tu dac biet (chi ~, em dash) se lam old_text khong match.
 
-## 2026-12-05 (chat 11): Screen v3 - hwnd + snap_id + stealth (CHUA COMMIT)
-- Spec tai screenshot_tool.md (section Screen pipeline v3). Ba thang: screen_inspect lay hwnd (PrintWindow PW_RENDERFULLCONTENT, restore khong activate, fallback desktop khi Chromium blank); screen_act nhan snap_id (stale-ID guard, fail-open, abort ca chain khi mismatch); screen_act nhan stealth auto|off (auto = chi accessibility pattern, khong bao gio cham chuot; control khong co pattern -> screen_stealth_unsupported).
-- Worker Windows them lenh capture_window, probe, invoke. Tier 2 (PostMessage) va tier 3 (cursor-restore) da bi cat triet de - app do bo qua post message, cursor-restore van nhay con va lay focus.
-- Error codes moi: screen_stale_element, screen_window_capture_unsupported, screen_act_failed. Approval subject phai hash snap_id, stealth, hwnd.
-- Files: tools/screenshot.ts, tools/project-register-screen.ts, tools/project-docs.ts, lib/error-codes.ts, scripts/schema-budget.json, README.md, CHANGELOG.md, AGENTS.md, screenshot_tool.md. Budget minimal: 11 019 -> 12 732 B.
-
-## Chat 4-10 (2026-12-04/05): tom tat
-- ASCII Vision v1/v2 (asciiRender, #ID labels, colors cap), include_image, diff_elements/wait_for/ocr_fallback, tool screen_inspect/screen_act (tools/screenshot.ts, zero-dependency, gate lib/screen-policy.ts). Update-venira-mcp.txt / Update-npcgame-map.txt la file local cua user - KHONG BAO GIO commit. Release: bump package.json, package-lock.json, server.json, lib/version.ts.
