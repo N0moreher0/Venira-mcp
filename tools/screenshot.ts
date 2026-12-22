@@ -3037,7 +3037,8 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
         const lines = await backend.ocr(regionX, regionY, region.width, region.height, Math.min(maxElements, 100), region);
         const ocrDets: Detection[] = lines
           .filter((l) => l.text.length > 0 && l.box[2] - l.box[0] >= 4 && l.box[3] - l.box[1] >= 4)
-          .map((l) => ({ box: l.box.slice(0, 4) as Box, score: Math.max(0.5, l.confidence), label: l.text, role: "Text", source: "ocr" as const }))
+          // OCR boxes are global; detections are region-local until numberElements adds the origin.
+          .map((l) => ({ box: [l.box[0] - regionX, l.box[1] - regionY, l.box[2] - regionX, l.box[3] - regionY] as Box, score: Math.max(0.5, l.confidence), label: l.text, role: "Text", source: "ocr" as const }))
           // Drop text already covered by a real control (a button's own caption).
           .filter((o) => {
             const cx = (o.box[0] + o.box[2]) / 2, cy = (o.box[1] + o.box[3]) / 2;
