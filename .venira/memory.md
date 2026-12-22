@@ -1,7 +1,7 @@
 # venira-mcp - handoff note
 
 ## 2026-12-23: Colab CLI - DA CAI trong distro Ubuntu moi (F:\\WSL-Ubuntu, user root)
-- Goi: wsl -d Ubuntu -u root; colab o /root/.local/bin; da co SSH key. Chua dang nhap Google.
+- Goi: wsl -d Ubuntu -u n0moreher0; colab 0.8.1 + keyrings.alt, DA dang nhap Google (token luu khong ma hoa). Runtime web hien [?]; khong chay `colab ssh` tron khi dang train.
 - Debian (F:\\WSL) van emergency_ro, chua sua. docker-desktop tren C: chi ~0.1 GB.
 
 ## 2026-12-23: full train OCR tieng Viet - DA DUNG theo yeu cau user (~step 900, chua co checkpoint epoch)
