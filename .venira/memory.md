@@ -1,5 +1,9 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: bench model tieng Viet (.tmp-ocr/bench.py, 120 dong tong hop)
+- CER vi: sirimiri 0.19% (dung ca dong 91%), stock v6 small 13.2%, antialb 9.8%, vietocr 10.5%. CER code: stock 0.98%, sirimiri 4.2% (mat "_", "\\"), vietocr 15.9%.
+- Rec sirimiri 61 ms/dong. So do det/full tren anh Orca: .tmp-ocr/speed.log.
+
 ## 2026-12-23: model rec tieng Viet co san - chua can train
 - HF sirimiri/vocr-models-ppv6-v3 (PP-OCRv6 small, inference.onnx + dict/vi_vietnam.txt) trong .tmp-ocr/vi6: anh Orca 6.65 s, 67 dong, dau tieng Viet va code rat tot (loi nho: "/fx"->"/x", dinh chu). Script .tmp-ocr/cmp.py. CHUA ghi license -> chua dong goi vao repo.
 - antialberteinstein/PP-OCRv6-small-rec-vi (Apache-2.0): train tu don, dinh chu tren dong day.
