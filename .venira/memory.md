@@ -1,5 +1,8 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: OCR bo qua khung giong het - XONG (cho restart)
+- buoc 2 (chi doc vung doi) chua lam.
+
 ## 2026-12-23: cache dong OCR - XONG (cho restart)
 - worker trong tools/ocr-external.ts, key = vung co muc; batch size tang khong loi.
 
