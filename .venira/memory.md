@@ -1,5 +1,9 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: fine-tune rec cho tieng Viet (moi phan tich)
+- Dict rec thieu chu Viet: PP-OCRv6 small/medium thieu 88/134, latin v5 thieu 99/134 (script .tmp-ocr/dict.py) -> nguyen nhan mat dau.
+- Huong: fine-tune bang PaddleOCR voi dict mo rong + anh chu man hinh tong hop, export ONNX, nap vao RapidOCR.
+
 ## 2026-12-23: thu VietOCR ONNX (vgg_seq2seq) - chua tich hop
 - Model: github duchoa1297/vietocr-onnx release ocr-v1 (SHA-256 khop README) trong .tmp-ocr/vi; script .tmp-ocr/vo.py (det PP-OCRv6 small + VietOCR).
 - Anh Orca: det 2 s + rec 13 s, 78 dong, dau tieng Viet tot; tieng Anh/code/duong dan sai nhieu hon. Chua thu vgg_transformer.
