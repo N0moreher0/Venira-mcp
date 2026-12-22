@@ -1,5 +1,8 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: sua loi box OCR bi cong goc cua so 2 lan - XONG (cho restart)
+- tools/screenshot.ts doi box OCR global -> local; commit f0abb3e. Buoc ke: chup lai sindra-studio kiem khung.
+
 ## 2026-12-23: loc ky tu Han le (icon bi doc nham) - XONG (cho restart)
 - cleanOcrText trong tools/ocr-external.ts; EN/VI la ngon ngu chinh. build + test:screen-v3 pass; chua test live.
 
