@@ -1,5 +1,8 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: loc ky tu Han le (icon bi doc nham) - XONG (cho restart)
+- cleanOcrText trong tools/ocr-external.ts; EN/VI la ngon ngu chinh. build + test:screen-v3 pass; chua test live.
+
 ## 2026-12-23: gan model OCR fine-tune vao screen_inspect - XONG (cho restart)
 - tools/ocr-external.ts (worker RapidOCR, loi/timeout -> WinRT); bat bang ~/.venira/ocr.json {python, model}. Dang tro toi .tmp-ocr/v va .tmp-ocr/quick/rec_vi.onnx (dung xoa .tmp-ocr).
 - shot.jpg: lan dau ~18 s, sau ~6 s. Buoc ke: test live, giam thoi gian.
