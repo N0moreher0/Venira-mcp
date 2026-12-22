@@ -1,5 +1,10 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: fine-tune quick (40k x 3) XONG
+- acc 93.3%; model .tmp-ocr/quick/rec_vi.onnx (Drive venira_ocr/quick/result.zip; rclone remote gdrive: trong WSL Ubuntu).
+- bench_ft.py CER vi/en/code: finetune 0.74/0.48/1.31; sirimiri 0.19/1.05/4.21; stock 13.2/0.54/0.98. ~71 ms/dong. Loi con lai: nham dau tieng Viet (ấ/ắ, ể/ễ).
+- Buoc ke: chon full 240k x 8 hoac gan model vao screen_inspect.
+
 ## 2026-12-23: Colab CLI - DA CAI trong distro Ubuntu moi (F:\\WSL-Ubuntu, user root)
 - Goi: wsl -d Ubuntu -u n0moreher0; colab 0.8.1 + keyrings.alt, DA dang nhap Google (token luu khong ma hoa). Runtime web hien [?]; khong chay `colab ssh` tron khi dang train.
 - Debian (F:\\WSL) van emergency_ro, chua sua. docker-desktop tren C: chi ~0.1 GB.
