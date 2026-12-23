@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { auditKeyPath, verifyAuditRows } from "../lib/audit-hash.js";
 import { readHexKey } from "../lib/keyfile.js";
+import { openDatabase } from "../lib/sqlite.js";
 import { recordMetric } from "../lib/metrics.js";
 import { OUTPUT_MODE, buildEnvelope, errorEnvelope, newRequestId, toolResult } from "../lib/output.js";
 import type { RustResponse, ToolResult } from "../lib/output.js";
@@ -19,8 +20,7 @@ export async function runReadAudit(args: Args, dbPath: string): Promise<ToolResu
   // compact mode trims payloads over 8 KiB, so ask for fewer rows by default and let each carry its summary.
   const limit = Math.max(1, Math.min(200, Number(args.limit ?? (OUTPUT_MODE === "compact" ? 15 : 50))));
   try {
-    const Database = (await import("better-sqlite3")).default;
-    const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    const db = openDatabase(dbPath, { readonly: true, fileMustExist: true });
     const where: string[] = [];
     const values: unknown[] = [];
     // `reason` is a newer additive column: probe first so an older DB file
@@ -203,8 +203,7 @@ export async function auditHealth(dbPath: string): Promise<Record<string, unknow
   if (!exists) return { path: dbPath, exists: false, reachable: false };
 
   try {
-    const Database = (await import("better-sqlite3")).default;
-    const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    const db = openDatabase(dbPath, { readonly: true, fileMustExist: true });
     try {
       const total = db.prepare("SELECT count(*) AS n FROM project_tool_audit").get() as { n?: unknown };
       const orphan = db

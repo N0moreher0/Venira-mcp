@@ -629,7 +629,7 @@ npm run bench:mcp   # end-to-end numbers
 | `path_escape` | Path resolves outside workspace; use a workspace-relative path |
 | Shell command not finishing | `shell_status` with `wait_seconds: 300`; check `health` → `shells.active` |
 | `better-sqlite3` build failure | Unusual platform; run `npm rebuild better-sqlite3` with build tools, or use the Docker image |
-| SQLite binding unavailable | The server still starts. Audit writes are skipped in the default best-effort mode; set `VENIRA_AUDIT_STRICT=1` to fail operations that cannot be recorded. Install/rebuild `better-sqlite3` to restore the audit trail. |
+| SQLite binding unavailable | Node >= 22.13 falls back to the built-in `node:sqlite`, so nothing is needed. On older Node, audit writes are skipped unless `VENIRA_AUDIT_STRICT=1`; run `npm rebuild better-sqlite3` or upgrade Node. |
 | `venira.db` won't open | Another process has the WAL locked; make sure only one server writes to the same data dir |
 | Everything slow | `health` → `queue.depth` and per-op p95 |
 

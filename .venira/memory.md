@@ -1,5 +1,9 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: better-sqlite3 khi npm 12 chan script - XONG (chua tag v6.2.0)
+- lib/sqlite.ts fallback node:sqlite (Node >= 22.13); launcher chi rebuild tren Node cu. Win npm 12.2.3 cai goi: native=false, audit ghi/verify OK; verify 558 pass (worktree sach). Goi moi: .tmp-ocr/venira-mcp-6.2.0.tgz.
+- Worktree chinh: npm run verify fail o test-tool-envelopes do tools/project-memory.ts dang sua do (chat khac).
+
 ## 2026-12-23: minimal ci/health + search - XONG (cho restart)
 - venira.ci()/health() trong lib/sdk-child-runtime.ts; noi lai health/trace/audit/shell_cancel_session. Search theo .gitignore (.tmp-ocr da ignore). CI xanh 45152ce. Skill repo venira-skills 3.0.0 (dee9d4f), chi minimal.
 

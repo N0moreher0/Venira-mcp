@@ -18,6 +18,7 @@
  * don't hit "NODE_MODULE_VERSION mismatch" errors. The rebuild is
  * idempotent and only touches the better-sqlite3 package.
  */
+import { createRequire } from "node:module";
 import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -137,29 +138,27 @@ const target = (() => {
   return { file: dist, rest: args };
 })();
 
-// Check that the native binding is present. If not, try a rebuild.
-const nativeBinding = path.join(
-  here, "..", "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node",
-);
-if (!existsSync(nativeBinding)) {
-  const pkgJson = path.join(here, "..", "package.json");
-  if (existsSync(pkgJson)) {
+// The server falls back to the built-in node:sqlite (Node >= 22.13), so only
+// older Node needs the native binding rebuilt. resolve() also finds a hoisted copy.
+const require = createRequire(import.meta.url);
+const hasNodeSqlite = Boolean(process.getBuiltinModule?.("node:sqlite"));
+let pkgDir;
+try { pkgDir = path.dirname(require.resolve("better-sqlite3/package.json")); } catch { pkgDir = undefined; }
+if (!hasNodeSqlite && pkgDir && !existsSync(path.join(pkgDir, "build", "Release", "better_sqlite3.node"))) {
+  process.stderr.write("[venira-mcp] native binding missing; running `npm rebuild better-sqlite3`...\n");
+  try {
+    const shell = process.platform === "win32" ? "cmd" : "sh";
+    const flag = process.platform === "win32" ? "/c" : "-c";
+    execFileSync(shell, [flag, "npm rebuild better-sqlite3"], {
+      cwd: path.join(here, ".."),
+      // stdout carries the MCP protocol.
+      stdio: ["ignore", 2, 2],
+    });
+  } catch (error) {
     process.stderr.write(
-      "[venira-mcp] native binding missing or stale; running `npm rebuild better-sqlite3`...\n",
+      `[venira-mcp] rebuild failed (${error instanceof Error ? error.message : String(error)}). ` +
+        "Continuing without the audit trail.\n",
     );
-    try {
-      const shell = process.platform === "win32" ? "cmd" : "sh";
-      const flag = process.platform === "win32" ? "/c" : "-c";
-      execFileSync(shell, [flag, "npm rebuild better-sqlite3"], {
-        cwd: path.join(here, ".."),
-        stdio: "inherit",
-      });
-    } catch (error) {
-      process.stderr.write(
-        `[venira-mcp] rebuild failed (${error instanceof Error ? error.message : String(error)}). ` +
-          "Continuing anyway; the server may fail to start if better-sqlite3 is unusable.\n",
-      );
-    }
   }
 }
 

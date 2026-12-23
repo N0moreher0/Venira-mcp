@@ -5,11 +5,11 @@
  */
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { createRequire } from "node:module";
 import type Database from "better-sqlite3";
 import { loadAuditKey, hashAuditRow } from "./audit-hash.js";
 import { activeDataDir } from "./workspace.js";
 import { envFlag } from "./env.js";
+import { openDatabase } from "./sqlite.js";
 
 let auditDb: Database.Database | null = null;
 let auditColumns: Set<string> | null = null;
@@ -35,12 +35,10 @@ function auditDbPath(): string {
 export function ensureAuditDb(): Database.Database | null {
   if (auditDb) return auditDb;
   try {
-    const require = createRequire(import.meta.url);
-    const Database = require("better-sqlite3") as new (dbPath: string, options?: unknown) => Database.Database;
     const dbPath = auditDbPath();
     const dir = path.dirname(dbPath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    auditDb = new Database(dbPath);
+    auditDb = openDatabase(dbPath);
     auditDb.pragma("journal_mode = WAL");
     auditDb.pragma("synchronous = NORMAL");
     auditDb.pragma("busy_timeout = 5000");
