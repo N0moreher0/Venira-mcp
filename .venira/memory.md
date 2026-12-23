@@ -1,5 +1,8 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: minimal ci/health + search - XONG (cho restart)
+- venira.ci()/health() trong lib/sdk-child-runtime.ts; noi lai health/trace/audit/shell_cancel_session. Search theo .gitignore (.tmp-ocr da ignore). CI xanh 45152ce. Skill repo venira-skills 3.0.0 (dee9d4f), chi minimal.
+
 ## 2026-12-23: OCR screen_inspect + Dependabot + CI - XONG
 - tools/ocr-external.ts: worker RapidOCR (loi -> WinRT), bat bang ~/.venira/ocr.json -> .tmp-ocr/v va .tmp-ocr/quick/rec_vi.onnx (dung xoa .tmp-ocr). Cache dong, khung giong het tra ngay, chi doc vung doi; auto bo OCR khi doi > 40%.
 - Model tu fine-tune quick 40k x 3: acc 93.3%, CER vi 0.74 / en 0.48. Full train da dung theo y user; script ocr-finetune/train_colab.py.
