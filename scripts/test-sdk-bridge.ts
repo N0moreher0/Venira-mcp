@@ -218,6 +218,17 @@ await check("bridge e2e: shell batch answers one envelope per command, in order"
   assert.ok(r.stdout_tail.includes("2"));
 });
 
+await check("bridge e2e: concurrent calls stay alive and return separately", async () => {
+  const calls: Call[] = [];
+  const r = await runSnippet(
+    'const [a, b] = await Promise.all([venira.search("seed"), venira.read("seed.txt")]); console.log(a.ok + "/" + b.ok);',
+    calls,
+  );
+  expectOk(r, "concurrent calls");
+  assert.deepEqual(calls.map((c) => c.op), ["search", "read_file"]);
+  assert.ok(r.stdout_tail.includes("true/true"));
+});
+
 await check("bridge e2e: shellStatus action=cancel maps to the cancel op + kill_key", async () => {
   const calls: Call[] = [];
   const r = await runSnippet(

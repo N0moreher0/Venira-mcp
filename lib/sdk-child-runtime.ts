@@ -35,8 +35,8 @@ const SDK_PREAMBLE_STATEMENTS = [
   // the snippet exits by itself when the user code is done.
   'const __vr_pending=new Map()',
   'let __vr_seq=0',
-  'const __vr_req=(op,args)=>new Promise((res,rej)=>{const id=++__vr_seq;__vr_pending.set(id,{res,rej});__vr_arm(true);try{process.send({id,op,args})}catch(e){__vr_pending.delete(id);__vr_arm(false);rej(new Error("[sdk_bridge] send to the parent failed: "+(e&&e.message||e)))}})',
-  `process.on("message",(m)=>{if(!m||typeof m!=="object")return;const p=__vr_pending.get(m.id);if(!p)return;__vr_pending.delete(m.id);__vr_arm(false);if(m.ok){p.res(m.envelope)}else{const e=new Error(m.error||"[sdk_bridge] the call failed");e.name=m.fatal?"VeniraPolicyError":"VeniraBridgeError";e.fatal=Boolean(m.fatal);e.envelope=m.envelope;p.rej(e)}})`,
+  'const __vr_req=(op,args)=>new Promise((res,rej)=>{const id=++__vr_seq;__vr_pending.set(id,{res,rej});__vr_arm(true);try{process.send({id,op,args})}catch(e){__vr_pending.delete(id);__vr_arm(__vr_pending.size>0);rej(new Error("[sdk_bridge] send to the parent failed: "+(e&&e.message||e)))}})',
+  `process.on("message",(m)=>{if(!m||typeof m!=="object")return;const p=__vr_pending.get(m.id);if(!p)return;__vr_pending.delete(m.id);__vr_arm(__vr_pending.size>0);if(m.ok){p.res(m.envelope)}else{const e=new Error(m.error||"[sdk_bridge] the call failed");e.name=m.fatal?"VeniraPolicyError":"VeniraBridgeError";e.fatal=Boolean(m.fatal);e.envelope=m.envelope;p.rej(e)}})`,
   // The persistent "message" listener keeps the IPC channel referenced, which
   // would keep the child alive forever. Ref the channel only while a call is
   // in flight and drop the ref on settle, so the snippet exits by itself.
