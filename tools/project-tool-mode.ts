@@ -37,7 +37,7 @@ import { effectiveToolMode } from "../lib/workspace.js";
  */
 export type ToolMode = ToolModeName;
 
-/** Shipping surface (PR/CI) + diagnostics planning kit: default excludes these. */
+/** Shipping surface (PR/CI) + diagnostics: default excludes these. */
 const SHIPPING_EXCLUDES = [
   // Shipping surface (PR/CI).
   "ci_status",
@@ -51,12 +51,9 @@ const SHIPPING_EXCLUDES = [
   "pr_list",
   "pr_close",
   "pr_reopen",
-  // Diagnostics planning kit: explain_error and plan_read_batch.
-  // The envelope already carries hint + next_actions, which is enough for the
-  // common case; these two are for agents that want the explicit call. They
-  // cost schema tokens in every prompt, so they are expert-only.
+  // Diagnostics: the envelope already carries hint + next_actions, which is enough
+  // for the common case. explain_error costs schema tokens, so it is expert-only.
   "explain_error",
-  "plan_read_batch",
 ];
 
 /**

@@ -415,34 +415,8 @@ await check("the suggested old_text from the context actually applies", async ()
 });
 
 // ---------------------------------------------------------------------------
-// 13. plan_read_batch, recent_files, harnesses, snapshot dry run
+// 13. recent_files, harnesses, snapshot dry run
 // ---------------------------------------------------------------------------
-await check("plan_read_batch drops the words that carry no signal", async () => {
-  const plan = (await import("../lib/read-plan.js")) as typeof import("../lib/read-plan.js");
-  const keywords = plan.extractKeywords("nothing matches here, add retry handling to the client");
-  assert.equal(keywords.includes("nothing"), false, keywords.join(", "));
-  assert.equal(keywords.includes("matches"), false, keywords.join(", "));
-  assert.ok(keywords.includes("retry"), keywords.join(", "));
-});
-
-await check("plan_read_batch does not propose candidates with no signal", async () => {
-  const plan = (await import("../lib/read-plan.js")) as typeof import("../lib/read-plan.js");
-  const ranked = plan.rankCandidates(
-    [
-      { relative_path: "src/real.ts", hits: 3, reason: "name match" },
-      { relative_path: "docs/noise.md", hits: 0, reason: "tree listing" },
-    ],
-    ["retry"],
-    "fix the retry",
-  );
-  assert.equal(
-    ranked.some((candidate) => candidate.relative_path === "docs/noise.md"),
-    false,
-    "a score-0 candidate is noise",
-  );
-  assert.ok(ranked.some((candidate) => candidate.relative_path === "src/real.ts"));
-});
-
 await check("recent_files marks a path that leaves the workspace", async () => {
   const index = (await import("../lib/recent-index.js")) as typeof import("../lib/recent-index.js");
   const rows = index.queryRecentFiles(10, false, workspace);

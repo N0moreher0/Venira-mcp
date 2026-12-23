@@ -6,7 +6,7 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](./LICENSE)
 
 Fast, workspace-scoped MCP server for coding agents (OpenCode, Claude Desktop, any MCP client).
-Four tool modes — **Minimal** (3 tools: `execute_js`, `shell_status` and `screen_inspect`, ~12 732 B of schema — the description carries the whole JS SDK contract, including `venira.ci()` and `venira.health()`; the one-door preset) · **Core** (18 tools: shell, `execute_js`, read/search/list, edit/create/move, snapshot, git, memory, `switch_workspace` — for small models) · **Default** (31 coding tools, no CI/CD) · **Expert** (44 tools: default + CI/CD). `VENIRA_JS_EXEC_MODE=off` hides `execute_js` in every mode (44 → 43, 31 → 30, 18 → 17, 3 → 2); otherwise it is registered and approval-gated. `VENIRA_SETUP_TOOLS=1` adds the two setup tools `detect_harnesses` and `install_self` (+2); `npx venira-mcp --install` and `--print-config` do the same from a terminal.
+Four tool modes — **Minimal** (3 tools: `execute_js`, `shell_status` and `screen_inspect`, ~12 732 B of schema — the description carries the whole JS SDK contract, including `venira.ci()` and `venira.health()`; the one-door preset) · **Core** (18 tools: shell, `execute_js`, read/search/list, edit/create/move, snapshot, git, memory, `switch_workspace` — for small models) · **Default** (31 coding tools, no CI/CD) · **Expert** (43 tools: default + CI/CD). `VENIRA_JS_EXEC_MODE=off` hides `execute_js` in every mode (44 → 43, 31 → 30, 18 → 17, 3 → 2); otherwise it is registered and approval-gated. `VENIRA_SETUP_TOOLS=1` adds the two setup tools `detect_harnesses` and `install_self` (+2); `npx venira-mcp --install` and `--print-config` do the same from a terminal.
 Pure Node, 1 native dependency (better-sqlite3), no GUI, no external binary.
 
 > **Security scope.** Venira is a guard rail with an audit trail, not a sandbox. It runs with the privileges of the OS user that started it. The workspace lock limits the paths the file tools can touch (unless `VENIRA_UNRESTRICTED=1`), not what a shell command does: commands are classified by rules (allow / ask / deny) and every call is audited, but a malicious prompt can still steer the agent into running a harmful command that the active profile lets through (with `off`, every command runs). Anything running as the same OS user can read the keys in `VENIRA_DATA_DIR`. For untrusted workspaces, or whenever you need a real isolation boundary, run Venira in a container or VM. Details: [`SECURITY.md`](./SECURITY.md).
@@ -242,8 +242,8 @@ Four tool modes set which tools the client sees. Set via `VENIRA_TOOL_MODE` env 
 |---|---|---|
 | `minimal` | **3** | `execute_js` (the one door; the JS SDK rides in its description) + `shell_status` (poll a background run; in this mode it also cancels with `action="cancel"` + `kill_key`) + `screen_inspect` (screenshot as an image block + element map) |
 | `core` | **18** | Allowlist: `shell_run`, `shell_status`, `shell_cancel`, `execute_js`, `read_file`, `search`, `list_files`, `recent_files`, `outline_symbol`, `edit_file` (single **and** multi-file via `edits[]` with per-item `relative_path`, or `requests[]` on `read_file`), `write_file`, `delete_path`, `create`, `move_path`, `snapshot`, `git`, `memory`, `switch_workspace` |
-| `default` | **31** | Read/write/edit/search, code intel, snapshots, shell, `delete_path`, `execute_js` — **no** CI/CD; `explain_error` and `plan_read_batch` are expert-only |
-| `expert` | **44** | Everything in default + `pr_*`, `ci_*`, `explain_error`, `plan_read_batch` |
+| `default` | **31** | Read/write/edit/search, code intel, snapshots, shell, `delete_path`, `execute_js` — **no** CI/CD; `explain_error` is expert-only |
+| `expert` | **43** | Everything in default + `pr_*`, `ci_*`, `explain_error` |
 
 Measured context cost (`npm run bench:modes`, 2026-11-24, `venira-mcp@6.1.0`): the same five-file read → edit → shell task costs **~22,632 estimated tokens in `default`, ~16,500 in `core`, ~2,893 in `minimal`** (`bytes / 4`; the advertised surface dominates, all modes complete the task). Details in section 7 of [`benchmarks.md`](./benchmarks.md).
 
@@ -274,7 +274,7 @@ All tools return the standard envelope (`ok`, `kind`, `data`, `hint`, `elapsed_m
 
 **A failed edit answers with a diagnosis, not a dump.** When `old_text` is not in the file, the error says **where** it went wrong and how small the gap is: `mismatch` carries the line in the file, the first differing character, and how many characters the line is off — numbers only, your `old_text` is never parsed into the output. `context` carries three lines before and after the wrong spot - without line numbers, so it can be copied straight into `old_text`. The payload stays small even for a long edit, and the file is never changed by a refused edit. `indentation` and `line_endings` say whether the file uses tabs or spaces and CRLF or LF - the two things plain text cannot show.
 
-**Snippets that run.** `execute_js` gives a snippet with a top-level `await` the same `require` it has in CommonJS mode, so the two are not mutually exclusive. A static `import` of a network module is refused before the snippet runs (in the contained modes) with the way out; a `require` of one is blocked at runtime, so a snippet that proves the block still runs. A top-level `return`, a timeout and a failed snippet all come back with a reason you can act on, and the envelope carries `command_status: "failed"`.
+**Snippets that run.** `execute_js` supports top-level `await`; bridged snippets are wrapped in an async IIFE when they have no static `import` or `export`. Static module syntax stays in module mode. Batch independent SDK calls with `Promise.all`; the IPC bridge stays alive until all pending calls receive replies. Every envelope reports the operation outcome in `status` (there is no duplicate `command_status` field). A static `import` of a network module is refused before the snippet runs (in the contained modes) with the way out; a `require` of one is blocked at runtime, so a snippet that proves the block still runs. A top-level `return`, a timeout and a failed snippet all come back with a reason you can act on.
 
 **Write (mutating, pass `reason`)**
 
@@ -345,10 +345,9 @@ CI reads are bounded and never hide a cap:
 `secret` — store/inspect/remove credentials by name; AES-256-GCM; rotation metadata; expired secrets refused.
 `github_connect` — GitHub Device Flow, tokens in vault.
 
-**Diagnostics & planning**
+**Diagnostics**
 
 `explain_error` — turn an error into a cause + next tool calls (rule table, no model).
-`plan_read_batch` — plan which files to read for a task, returns ready `read_file requests[]` call.
 `cache_clear` — clear the in-process caches (all / read / info / list / search / recent / negative / graph / shell) when reads look stale because a tool changed files outside Venira.
 `trace_status` — show recent traced tool calls and the trace configuration; tracing is always on (`VENIRA_TRACE` was removed), and `VENIRA_TRACE_FILE` additionally appends to a rotating file.
 
@@ -375,7 +374,7 @@ Full reference: the source reads 80+ distinct supported `VENIRA_*` names; this t
 | Variable | Default | What it does |
 |---|---|---|
 | `VENIRA_WORKSPACE` | `process.cwd()` | Workspace root **and** the roots `switch_workspace` may reach (absolute paths, `,` or `;` separated). The **first** entry is the root all paths resolve against; every entry is part of the allowlist. Unset = switching locked to the spawn workspace |
-| `VENIRA_TOOL_MODE` | `default` | `minimal` (2 tools) / `core` (18 tools) / `default` (31 tools) / `expert` (44 tools); +2 with `VENIRA_SETUP_TOOLS=1` (in every mode, `core` included) |
+| `VENIRA_TOOL_MODE` | `default` | `minimal` (2 tools) / `core` (18 tools) / `default` (31 tools) / `expert` (43 tools); +2 with `VENIRA_SETUP_TOOLS=1` (in every mode, `core` included) |
 | `VENIRA_OUTPUT_MODE` | `full` | `full` or `compact` (summarize/trim payloads > 8 KiB; generic payloads use `preview_text`) |
 | `VENIRA_AUDIT_DETAIL` | `summary` | What `read_audit` can show per job: `off` stores nothing extra, `summary` keeps one args line and one result line, `full` also keeps redacted JSON args/result (up to 16 KiB per job). Long or sensitive values (file content, `old_text`/`new_text`, secret values) are stored as a length only |
 | `VENIRA_UNRESTRICTED` | `"0"` | `"1"` disables workspace lock (never in production) |
@@ -578,7 +577,7 @@ Failure:
 { "ok": false, "status": "failed", "error": { "code": "not_found", "message": "…", "retryable": false }, "hint": "Check with list_files first", "next_actions": [{ "tool": "list_files", "arguments": { "relative_path": "." } }] }
 ```
 
-`ok` describes the tool operation. For `shell_run`, a command that ran and exited non-zero still has `ok: true`, but the envelope `status` names the command: `completed`, `failed`, `running`, `cancelled` (or `unknown` when the shell never reported an exit code). `command_status` repeats the same outcome in the shell vocabulary (`succeeded` / `failed` / `running` / `cancelled`) and `hint` says what to do next. A read batch with failed items reports top-level `ok: false`, `status: "partial"`, and `error.code: "batch_partial_failure"`; inspect `data.responses` for each result.
+`ok` describes the tool operation. For `shell_run`, a command that ran and exited non-zero still has `ok: true`, while `status` names the command outcome: `completed`, `failed`, `running`, `cancelled` or `unknown`. `hint` says what to do next. A read batch with failed items reports top-level `ok: false`, `status: partial`, and `error.code: batch_partial_failure`; inspect `data.responses` for each result.
 
 **Timestamps and ordering.** Every timestamp a tool reports is epoch **milliseconds** and says so in its field name (`started_at_ms`, `completed_at_ms`, `created_at_ms`, `timestamp_ms`); the only exception is the `since_unix` filter of `read_audit`, which takes seconds. Every "recent list" reads **newest first**: the audit rows, the checkpoints and the trace buffer.
 
@@ -592,7 +591,7 @@ Common codes: `not_found`, `invalid_request`, `old_text_not_found`, `old_text_am
 
 ```text
 Venira MCP rules:
-1. Unfamiliar task: call plan_read_batch first, then run steps[0].
+1. Unfamiliar task: recent_files, then search.
 2. Read with `read_file` — `relative_path` for a single file, or `requests[]` (max 8) to read several files in one call. Never re-read a file a tool already returned.
 3. Prefer edit_file over write_file; pass `reason` on every mutation.
 4. Snapshot before multi-file or destructive changes.

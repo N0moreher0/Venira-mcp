@@ -76,8 +76,6 @@ export type {
   HealthResult,
   ExplainErrorArgs,
   ExplainErrorResult,
-  PlanReadBatchArgs,
-  PlanReadBatchResult,
   TraceStatusArgs,
   TraceStatusResult,
   ScopeOpenArgs,

@@ -110,7 +110,7 @@ export const TOOL_DOCS: Record<string, ToolDoc> = {
     about: "Run a shell command in the workspace (shell, relative_cwd, timeout_s). Default is background: returns run_id, poll shell_status. background=false blocks until exit and returns stdout/stderr.",
     use: "you build, test, run git or install packages. background=false for short commands you need now.",
     avoid: "you read or edit files (file tools) or run a tiny JS calculation (execute_js).",
-    out: "run_id, kill_key, running, exit_code, timed_out, stdout/stderr (background=false) or stdout_tail/stderr_tail. ok=true only means the call ran; status (completed|failed|running|cancelled) and command_status describe the command. shell_path/shell_kind name the binary that ran it (on Windows bash may be the WSL launcher). approval_required: ask the user to approve, then retry once with approval_id. repeated_failure: the identical invocation already failed; read data.previous.stderr_tail, then change the command or pass retry_failed=true.",
+    out: "run_id, kill_key, running, exit_code, timed_out, stdout/stderr (background=false) or stdout_tail/stderr_tail. ok=true only means the call ran; status (completed|failed|running|cancelled|unknown) describes the command. shell_path/shell_kind name the binary that ran it (on Windows bash may be the WSL launcher). approval_required: ask the user to approve, then retry once with approval_id. repeated_failure: the identical invocation already failed; read data.previous.stderr_tail, then change the command or pass retry_failed=true.",
   },
   shell_status: {
     about: "Return the state and output tail of a shell run. wait_seconds (0-300) waits up to that long for it to finish.",
@@ -202,12 +202,6 @@ export const TOOL_DOCS: Record<string, ToolDoc> = {
   },
 
   // ---- workflow -----------------------------------------------------------
-  plan_read_batch: {
-    about: "Turn a task description into ranked candidate files and a ready-to-run read_file requests[] call (keyword search plus recent files; deterministic, returns no file contents).",
-    use: "you start in an unfamiliar area: run steps[0] instead of guessing files.",
-    avoid: "you know the files (read_file) or only need one string or name (search).",
-    out: "keywords[], candidates[] {relative_path, reason, hits}, steps[] {tool, arguments, why}.",
-  },
   explain_error: {
     about: "Match an error or log tail against known failure signatures (TypeScript, Python, git, npm, GitHub, Venira codes) and return the likely cause, fixes and ready next_actions. Offline rules, no model call.",
     use: "a command, build or provider call failed and the cause is unclear. Pass error_text or log_tail.",

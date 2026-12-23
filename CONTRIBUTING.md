@@ -62,7 +62,7 @@ compact output mode, and tool annotations.
 Checklist, in order. Do not skip the verification steps; they are what keeps the
 published artifacts and the public listings honest.
 
-- [ ] Bump `package.json` version **and** `lib/version.ts` (they must match; `verify.ts` checks).
+- [ ] Bump `package.json`, `package-lock.json` (both version fields), `server.json` (top-level and package version), and `lib/version.ts` together; `check:docs` verifies they match.
 - [ ] `npm run build && npm run check:docs && npm run check:source-shape && npm run verify`.
 - [ ] `npm run bench:mcp` and paste the numbers into the release notes.
 - [ ] Update `README.md` where behaviour changed (tool counts, env defaults, security
@@ -83,7 +83,7 @@ published artifacts and the public listings honest.
 - [ ] Post-release: `health` and `read_audit verify=true` on a fresh
       install; confirm the shell policy profile and protected paths behave as documented.
 
-Changelog lives in the PR / release notes. `CHANGELOG.md` is a local, git-ignored release-notes file; it is not published with the package.
+`CHANGELOG.md` is tracked release documentation in the source repository and is omitted from the npm package.
 
 ## Security-sensitive changes
 

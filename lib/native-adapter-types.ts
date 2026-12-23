@@ -638,31 +638,6 @@ export interface ExplainErrorResult {
   }>;
 }
 
-export interface PlanReadBatchArgs {
-  task_description: string;
-  files_hint?: string[];
-  max_files?: number;
-  include_search?: boolean;
-}
-
-export interface PlanReadBatchResult {
-  task: string;
-  keywords: string[];
-  searched: string[];
-  candidates: Array<{
-    relative_path: string;
-    score: number;
-    reason: string;
-  }>;
-  steps: Array<{
-    tool: string;
-    arguments: Record<string, unknown>;
-    why: string;
-  }>;
-  estimated_ms: number;
-  notes?: string;
-}
-
 /** Trace */
 export interface TraceStatusArgs {
   limit?: number;
@@ -778,7 +753,6 @@ export interface VeniraCorehost {
   // Health / Diagnostics
   health(): Promise<NativeResponse<HealthResult>>;
   explainError(args: ExplainErrorArgs): Promise<NativeResponse<ExplainErrorResult>>;
-  planReadBatch(args: PlanReadBatchArgs): Promise<NativeResponse<PlanReadBatchResult>>;
   
   // Trace
   traceStatus(args?: TraceStatusArgs): Promise<NativeResponse<TraceStatusResult>>;

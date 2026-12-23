@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import path from "node:path";
-import { CoreHost, queryRecentFiles } from "../lib/corehost.js";
+import { CoreHost } from "../lib/corehost.js";
 import {
   errorEnvelope,
   newRequestId,
@@ -26,7 +26,6 @@ import { createShellRunRegistry } from "./project-shell-registry.js";
 import { createCachedExecutor } from "./project-executor.js";
 import { runEditBatch, runReadFileBatch } from "./project-batch.js";
 import { createCodeIntelRunners } from "./project-codeintel-runners.js";
-import { createReadPlanRunner } from "./project-read-plan.js";
 import { applyDisabledTools } from "./project-tool-mode.js";
 import type { SdkDispatch } from "../lib/sdk-bridge.js";
 import { invalidateDependencyGraphCache } from "../lib/dependency-graph.js";
@@ -231,12 +230,6 @@ const { runSymbolReferences, runSelectiveSearch } = createCodeIntelRunners({
   stableKey,
 });
 
-const runPlanReadBatch = createReadPlanRunner({
-  execute: (operation, args) => execute(operation, args),
-  queryRecentFiles,
-  workspaceRoot: WORKSPACE,
-});
-
 export function registerProjectTools(server: McpServer): void {
   const workflowRunners = createWorkflowRunners({ runOne });
   applyToolDocs(server);
@@ -332,7 +325,6 @@ export function registerProjectTools(server: McpServer): void {
 
   registerWorkflowTools(server, {
     ...workflowRunners,
-    runPlanReadBatch,
   });
 
   registerGitTools(server, { runOne });

@@ -114,7 +114,6 @@ workflow.registerWorkflowTools(fakeServer, {
   runDetectHarnesses: dummy,
   runInstallSelf: dummy,
   runExplainError: dummy,
-  runPlanReadBatch: dummy,
   runSnapshot: dummy,
 });
 vcs.registerVcsTools(fakeServer, { runOne: dummy, runSecret: dummy });
@@ -384,7 +383,6 @@ function workflowToolNames(value: "0" | "1" | undefined): string[] {
       runDetectHarnesses: dummy,
       runInstallSelf: dummy,
       runExplainError: dummy,
-      runPlanReadBatch: dummy,
       runSnapshot: dummy,
     });
     return names;
@@ -398,7 +396,7 @@ check("setup tools: not advertised by default (unset or 0), the other workflow t
   for (const value of [undefined, "0"] as const) {
     const names = workflowToolNames(value);
     assert.deepEqual(names.filter((n) => SETUP_TOOLS.includes(n)), []);
-    assert.deepEqual(names.sort(), ["explain_error", "plan_read_batch", "snapshot"]);
+    assert.deepEqual(names.sort(), ["explain_error", "snapshot"]);
   }
 });
 

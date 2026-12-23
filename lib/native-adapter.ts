@@ -91,8 +91,6 @@ import type {
   HealthResult,
   ExplainErrorArgs,
   ExplainErrorResult,
-  PlanReadBatchArgs,
-  PlanReadBatchResult,
   TraceStatusArgs,
   TraceStatusResult,
   ScopeOpenArgs,
@@ -170,8 +168,6 @@ export type {
   HealthResult,
   ExplainErrorArgs,
   ExplainErrorResult,
-  PlanReadBatchArgs,
-  PlanReadBatchResult,
   TraceStatusArgs,
   TraceStatusResult,
   ScopeOpenArgs,
@@ -604,7 +600,7 @@ export function createCorehost(config: WorkspaceConfig = {}): VeniraCorehost {
     },
 
     // Health / Diagnostics
-    // Note: health, explain_error, plan_read_batch are not yet implemented in CoreHost; use MCP server for these operations.
+    // Note: health and explain_error are not yet implemented in CoreHost; use MCP server for these operations.
     async health(): Promise<NativeResponse<HealthResult>> {
       return {
         ok: false,
@@ -626,18 +622,6 @@ export function createCorehost(config: WorkspaceConfig = {}): VeniraCorehost {
           retryable: false,
         },
         hint: "Use MCP server for explain_error",
-      };
-    },
-
-    async planReadBatch(args: PlanReadBatchArgs): Promise<NativeResponse<PlanReadBatchResult>> {
-      return {
-        ok: false,
-        error: {
-          code: "unsupported",
-          message: "plan_read_batch is not available in native adapter; use MCP server",
-          retryable: false,
-        },
-        hint: "Use MCP server for plan_read_batch",
       };
     },
 

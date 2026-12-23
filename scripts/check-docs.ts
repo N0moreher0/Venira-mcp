@@ -33,13 +33,13 @@ for (const tool of ["dependency_graph", "ci_wait"]) {
   }
 }
 // Tool counts: README must state the Default/Expert counts that doctor.ts treats as the contract.
-// Expert = 44 tools with JS exec on; default = 44 minus the
-// 11 PR/CI tools minus explain_error and plan_read_batch = 31; core is an allowlist of 17
+// Expert = 43 tools with JS exec on; default = 43 minus the
+// 11 PR/CI tools minus explain_error = 31; core is an allowlist of 17
 // (CORE_TOOLS in tools/project-tool-mode.ts), so its count is not derived from default.
 // scripts/schema-budget.json records the default/expert numbers.
 // Update check-docs.ts, doctor.ts, README and schema-budget.json together.
 const EXPECTED_DEFAULT_TOOLS = 31;
-const EXPECTED_EXPERT_TOOLS = 44;
+const EXPECTED_EXPERT_TOOLS = 43;
 for (const phrase of [
   `${EXPECTED_DEFAULT_TOOLS} coding tools`,
   `${EXPECTED_EXPERT_TOOLS} tools`,

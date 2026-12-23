@@ -14,10 +14,13 @@
  * the envelope. `matched: false` is a normal result (unknown error), never an
  * error: the caller gets a generic triage checklist instead.
  */
-import type { NextAction } from "./read-plan.js";
 import { ERROR_CODE_GUIDES, ERROR_CODE_NEXT_ACTIONS, ALL_ERROR_CODES } from "./error-codes.js";
 
-export type { NextAction };
+export type NextAction = {
+  tool: string;
+  arguments: Record<string, unknown>;
+  why: string;
+};
 
 export type Diagnosis = {
   rule_id: string;

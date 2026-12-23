@@ -1,7 +1,7 @@
 {
   "expert": {
-    "tool_count": 44,
-    "total_bytes": 72399
+    "tool_count": 43,
+    "total_bytes": 71128
   },
   "default": {
     "tool_count": 31,
@@ -35,7 +35,6 @@
     "memory": 1359,
     "move_path": 1258,
     "outline_symbol": 1158,
-    "plan_read_batch": 1271,
     "pr_close": 903,
     "pr_comment": 1853,
     "pr_create": 1434,

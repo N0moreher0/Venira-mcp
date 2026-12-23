@@ -150,8 +150,8 @@ async function main() {
       await new Promise((r) => setTimeout(r, 500)); // let warm-up finish
 
       const tools = await client.listTools();
-      // Doctor pins VENIRA_JS_EXEC_MODE="off", which hides execute_js: expert = 46 - 1 = 45.
-      const expectedTools = 45; // expert minus the off-gated execute_js (46 with JS exec on, screen tools included)
+      // Doctor pins VENIRA_JS_EXEC_MODE="off", which hides execute_js: expert = 45 - 1 = 44.
+      const expectedTools = 44; // expert minus the off-gated execute_js (45 with JS exec on, screen tools included)
       results.push(await check("tools_count", tools.tools.length === expectedTools, { actual: tools.tools.length, expected: expectedTools }));
 
       const healthRes = await client.callTool({ name: "health", arguments: { include_audit: 0 } });

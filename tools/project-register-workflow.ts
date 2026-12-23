@@ -5,8 +5,8 @@ import type { Args } from "./project-cache.js";
 import { setupToolsEnabled } from "../lib/env.js";
 import { config, flag01, reason_ } from "./project-schema.js";
 
-// Self-install (detect_harnesses, install_self), diagnostics + read planning (explain_error,
-// plan_read_batch) and checkpoint (snapshot) tool registrations. Extracted from registerProjectTools in
+// Self-install (detect_harnesses, install_self), diagnostics (explain_error)
+// and checkpoint (snapshot) tool registrations. Extracted from registerProjectTools in
 // tools/project.ts (roadmap item 6, step 5n). Schemas, descriptions and registration order are unchanged;
 // the handlers stay in project.ts and arrive through WorkflowToolsDeps.
 
@@ -16,12 +16,11 @@ export type WorkflowToolsDeps = {
   runDetectHarnesses: Handler;
   runInstallSelf: Handler;
   runExplainError: Handler;
-  runPlanReadBatch: Handler;
   runSnapshot: Handler;
 };
 
 export function registerWorkflowTools(server: McpServer, deps: WorkflowToolsDeps): void {
-  const { runDetectHarnesses, runInstallSelf, runExplainError, runPlanReadBatch, runSnapshot } = deps;
+  const { runDetectHarnesses, runInstallSelf, runExplainError, runSnapshot } = deps;
   // -------------------------------------------------------------------------
   // P2.5: Self-install (detect harnesses + install venira MCP config)
   // -------------------------------------------------------------------------
@@ -75,7 +74,7 @@ export function registerWorkflowTools(server: McpServer, deps: WorkflowToolsDeps
   }
 
   // -------------------------------------------------------------------------
-  // Diagnostics + read planning (deterministic, no model call)
+  // Diagnostics (deterministic, no model call)
   // -------------------------------------------------------------------------
 
   server.registerTool(
@@ -109,37 +108,6 @@ export function registerWorkflowTools(server: McpServer, deps: WorkflowToolsDeps
       },
     },
     (args) => runExplainError(args as Args),
-  );
-
-  server.registerTool(
-    "plan_read_batch",
-    {
-      ...config(
-        "Plan reads from a task",
-        {
-          speed_profile: "1-3 bounded content searches (~20 ms each) + local ranking; no file contents are returned.",
-          batch_safe: true,
-        },
-        { readOnlyHint: true, idempotentHint: false, openWorldHint: false },
-      ),
-      inputSchema: {
-        task_description: z
-          .string()
-          .min(1)
-          .max(2_000)
-          .describe('What you are about to do, in one line, e.g. "add retry handling to the GitHub client".'),
-        files_hint: z
-          .array(z.string().max(300))
-          .max(16)
-          .optional()
-          .describe("Files you already suspect (ranked first, no search needed for them)."),
-        max_files: z.number().int().min(1).max(8).optional().describe("Max candidates to plan (default 6; batch accepts 8)."),
-        include_search: flag01
-          .optional()
-          .describe("true runs keyword searches (default); false: only files_hint/recent files."),
-      },
-    },
-    (args) => runPlanReadBatch(args as Args),
   );
 
   // -------------------------------------------------------------------------

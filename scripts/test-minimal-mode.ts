@@ -87,7 +87,7 @@ await check("minimal mode: keeps execute_js + shell_status + screen_inspect and 
     "git", "memory", "switch_workspace", "delete_path", "create", "move_path", "copy_path",
     "get_file_info", "apply_patch", "secret", "dependency_graph", "change_impact", "diff_files",
     "ci_status", "ci_wait", "pr_create", "health", "trace_status", "read_audit",
-    "explain_error", "plan_read_batch", "screen_act",
+    "explain_error", "screen_act",
   ]) {
     assert.equal(toolMode.modeBlocksTool("minimal", name, false), true, `${name} must stay out of minimal`);
   }

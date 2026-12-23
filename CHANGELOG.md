@@ -1,8 +1,19 @@
 # Changelog
 
-Local release notes for venira-mcp. Not published (not listed in `package.json` `files`) and not pushed to git.
+Release notes for venira-mcp. The npm package omits this file.
 
-## Unreleased
+## 7.0.0 - 2026-12-24
+
+### Breaking changes
+
+- Removed the expert-only `plan_read_batch` tool. Use `recent_files`, `search`, and batched `read_file`; Expert mode now has 43 tools.
+
+### JavaScript SDK and output
+
+- Removed the duplicate `command_status` envelope field. `status` carries the operation outcome, reducing tool output.
+- Kept the IPC channel referenced until every pending SDK call has settled, so concurrent calls such as `Promise.all` receive their replies.
+- Wrapped bridged snippets that use top-level `await` in an async IIFE; static module imports and exports remain module snippets.
+- Local `npm run bench:mcp` on 2026-12-24 completed the same task in all modes: estimated total surface+task tokens were 25,700 (default), 16,512 (core), and 4,529 (minimal).
 
 ## 6.3.1 - 2026-12-23
 
