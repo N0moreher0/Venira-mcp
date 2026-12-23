@@ -6,7 +6,7 @@
 - SDK fixes documented: status-only envelope, pending IPC requests stay referenced, top-level await uses an async IIFE when no static module syntax is present.
 - Build, check:docs, check:source-shape, npm run verify (546 checks), bench:mcp and diff checks passed. test:apply-patch logged a temp cleanup EPERM after passing its assertions.
 - Skill repo ../Venira-mcp-skills updated to plugin 3.1.0; client generation, packed skill verification and check-skills passed.
-- Pending: commit/push both repositories, push v7.0.0 and v3.1.0 tags, then check release workflows and published artifacts.
+- Completed: server release commit fed2b6c and skill commit 7877134 are pushed; tags v7.0.0 and v3.1.0 are on origin. The v7.0.0 GitHub release workflow succeeded and npm exposes https://registry.npmjs.org/venira-mcp/-/venira-mcp-7.0.0.tgz.
 
 ## Recent SDK notes
 - SDK contract is registry-driven in lib/sdk-registry.ts; read/edit/shell batch forms and Promise.all chaining are supported.
