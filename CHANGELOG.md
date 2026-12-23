@@ -4,6 +4,15 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+### `screen_inspect` external OCR (2026-12-23)
+
+- Optional RapidOCR engine with a custom recognition model (`~/.venira/ocr.json` or `VENIRA_OCR_CONFIG`); falls back to Windows.Media.Ocr. Lone icon glyphs read as Han are dropped, and box coordinates are no longer offset twice.
+- Unchanged frames reuse the last result, small changes re-read only the changed region, and `ocr_fallback=auto` skips OCR while the screen is changing a lot.
+
+### Dependencies (2026-12-23)
+
+- Lockfile: `cross-spawn` 7.1.2, `hono` 4.13.26, `semver` patched (Dependabot alerts).
+
 ### `screen_inspect` process target and OCR (2026-12-23)
 
 - New `process` (resolve a window by process name; several matches are listed, never guessed) and `list_windows`. Windows only.

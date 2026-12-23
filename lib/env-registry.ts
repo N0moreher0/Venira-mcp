@@ -281,6 +281,7 @@ export const ENV_REGISTRY: readonly EnvVarSpec[] = [
   ),
   toolList("VENIRA_DISABLE_TOOLS", "Comma-separated tool names kept out of tools/list entirely.", true),
   toolStr("VENIRA_TOOL_POLICY_JSON", "Inline JSON tool policy (per-tool allow/deny).", true),
+  toolPath("VENIRA_OCR_CONFIG", "JSON file {python, model} that turns on the external RapidOCR engine for screen_inspect (default ~/.venira/ocr.json).", true),
   toolPath("VENIRA_TOOL_POLICY_FILE", "JSON file with the per-tool policy.", true),
   toolEnum("VENIRA_OUTPUT_MODE", "Payload size mode; `compact` trims large payloads.", true, {
     default: "full",
