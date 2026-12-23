@@ -4,6 +4,8 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+## 6.2.0 - 2026-12-23
+
 ### Minimal mode: CI and health, faster search (2026-12-23)
 
 - New SDK calls `venira.ci(action)` (status, wait, logs, rerun, cancel, trigger; repo and branch auto-detected) and `venira.health()`.
