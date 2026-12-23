@@ -118,3 +118,6 @@ jobs:
 
       - name: Audit fallback smoke
         run: npm run test:audit-fallback
+
+      - name: Audit fallback without any SQLite driver
+        run: node --no-experimental-sqlite scripts/test-audit-fallback.mjs
