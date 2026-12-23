@@ -57,7 +57,7 @@ export function createReadPlanRunner({ execute, queryRecentFiles, workspaceRoot 
 
     const searchNames = async (keyword: string): Promise<Array<{ relative_path?: unknown }>> => {
       const run = async (query: string) => {
-        const res = await execute("search", { query, kind: "file_name", limit: 8 });
+        const res = await execute("search", { query, kind: "file_name", limit: 8, skip_ignored: true });
         return ((res.result?.data as { hits?: unknown[] } | undefined)?.hits ?? []) as Array<{ relative_path?: unknown }>;
       };
       const swapped = keyword.includes("_") ? keyword.replace(/_/g, "-") : keyword.replace(/-/g, "_");
@@ -75,7 +75,7 @@ export function createReadPlanRunner({ execute, queryRecentFiles, workspaceRoot 
 
     for (const keyword of includeSearch ? keywords.slice(0, 3) : []) {
       try {
-        const searchRes = await execute("search", { query: keyword, kind: "literal_content", limit: 25 });
+        const searchRes = await execute("search", { query: keyword, kind: "literal_content", limit: 25, skip_ignored: true });
         searched = true;
         const hits = (searchRes.result?.data as { hits?: unknown[] } | undefined)?.hits ?? [];
         for (const hit of hits as Array<{ relative_path?: unknown }>) {

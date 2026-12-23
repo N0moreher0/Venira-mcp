@@ -133,6 +133,25 @@ export async function storeBlob(absPath: string): Promise<{ sha256: string; size
   await fs.mkdir(path.dirname(dest), { recursive: true });
   const tmp = `${dest}.tmp-${crypto.randomBytes(3).toString("hex")}`;
   await fs.writeFile(tmp, buffer);
-  await fs.rename(tmp, dest);
+  // Windows answers EPERM/EACCES/EBUSY when the target exists and is open, or a scanner holds the temp file.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.rename(tmp, dest);
+      break;
+    } catch (error) {
+      // Blobs are content-addressed: an identical one already in place is success.
+      const stored = await fs.readFile(dest).catch(() => null);
+      if (stored && hashBuffer(stored) === sha256) {
+        await fs.rm(tmp, { force: true }).catch(() => undefined);
+        return { sha256, size: buffer.length, newBytes: 0 };
+      }
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (attempt >= 4 || !["EPERM", "EACCES", "EBUSY"].includes(code)) {
+        await fs.rm(tmp, { force: true }).catch(() => undefined);
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+    }
+  }
   return { sha256, size: buffer.length, newBytes: buffer.length };
 }

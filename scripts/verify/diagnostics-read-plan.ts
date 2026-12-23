@@ -264,16 +264,19 @@ export async function runDiagnosticsReadPlan($h: Harness): Promise<void> {
   // A file *named* after the task is the target even when the word never occurs
   // inside it (the live symptom: "git-provider" ranked docs, not lib/git-provider.ts).
   const nameToken = `plan_name_${Date.now()}`;
+  // Outside `dir`: `.verify-tmp` is gitignored and the planner skips ignored files.
+  const planDir = `verify-plan-fixture-${Date.now()}`;
   const nameSlug = nameToken.toLowerCase().replace(/_/g, "-");
-  await fs.mkdir(`${dir}/docs`, { recursive: true });
+  await fs.mkdir(`${planDir}/docs`, { recursive: true });
   await fs.writeFile(
-    `${dir}/${nameToken}-impl.ts`,
+    `${planDir}/${nameToken}-impl.ts`,
     "export const noop = () => 0;\n",
   );
   await fs.writeFile(
-    `${dir}/docs/${nameSlug}.md`,
+    `${planDir}/docs/${nameSlug}.md`,
     `${nameToken} prose\n`.repeat(25),
   );
+  await fs.writeFile(`${dir}/${nameToken}-ignored.ts`, `// ${nameToken}\n`);
   const planName = asEnvelope(
     await call("plan_read_batch", {
       task_description: `update ${nameToken} handling`,
@@ -299,6 +302,13 @@ export async function runDiagnosticsReadPlan($h: Harness): Promise<void> {
     { candidates: nameCandidates.map((c) => `${c.relative_path}=${c.score}`) },
   );
 
+  check(
+    "plan_read_batch_skips_gitignored",
+    planName.ok === true &&
+      !nameFiles.some((file) => file.includes(`${nameToken}-ignored`)),
+    { candidates: nameFiles },
+  );
+
   // Prose must not outrank code for a code task, but must keep its hits when the
   // task is explicitly about documentation.
   const planDocs = asEnvelope(
@@ -319,10 +329,10 @@ export async function runDiagnosticsReadPlan($h: Harness): Promise<void> {
   // Credentials and key material must never be proposed as read targets (the live
   // E2E run ranked data/secrets.json + data/secrets.key for a secret-related task).
   const secretToken = `PLAN_SECRET_${Date.now()}`;
-  await fs.writeFile(`${dir}/secrets.json`, `{"token":"${secretToken}"}\n`);
-  await fs.writeFile(`${dir}/secrets.key`, `${secretToken}\n`);
-  await fs.writeFile(`${dir}/deploy.key`, `${secretToken}\n`);
-  await fs.writeFile(`${dir}/.env`, `TOKEN=${secretToken}\n`);
+  await fs.writeFile(`${planDir}/secrets.json`, `{"token":"${secretToken}"}\n`);
+  await fs.writeFile(`${planDir}/secrets.key`, `${secretToken}\n`);
+  await fs.writeFile(`${planDir}/deploy.key`, `${secretToken}\n`);
+  await fs.writeFile(`${planDir}/.env`, `TOKEN=${secretToken}\n`);
   const planSecret = asEnvelope(
     await call("plan_read_batch", {
       task_description: `rotate ${secretToken} token`,
@@ -340,6 +350,8 @@ export async function runDiagnosticsReadPlan($h: Harness): Promise<void> {
       ),
     { candidates: secretFiles },
   );
+
+  await fs.rm(planDir, { recursive: true, force: true });
 
   // Estimate must be calibrated against the measured batch (6 files ≈ 62 ms), not
   // the old flat 6 ms.

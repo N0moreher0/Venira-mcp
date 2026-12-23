@@ -625,7 +625,21 @@ export async function opSearch(
     const pathGlobRe = kind === "path_glob" ? globToRegex(query) : null;
     const { paths, scanTruncated } = await collectPaths(searchRoot, kind === "directory_name");
     if (scanTruncated) markCut("file_cap");
-    for (const { abs, isDirectory } of paths) {
+    // Same .gitignore rule as content search: ignored files only answer when nothing else matches.
+    let candidates = paths;
+    if (kind === "file_name" && !invert && envFlag("VENIRA_USE_RIPGREP", true) && (await ripgrepInstalled())) {
+      const listed = await ripgrepExec(["--files", "--hidden", "--color=never", "--no-ignore-global", searchRoot], 10000);
+      if (listed.status === 0 && !listed.error) {
+        const tracked = new Set(
+          String(listed.stdout ?? "").split(/\r?\n/).filter(Boolean).map((file) => path.resolve(searchRoot, file)),
+        );
+        const visible = paths.filter(({ abs }) => tracked.has(path.resolve(abs)));
+        const matchesName = ({ abs }: { abs: string }) =>
+          (caseSensitive ? path.basename(abs) : path.basename(abs).toLowerCase()).includes(needle);
+        if (args.skip_ignored === true || visible.some(matchesName)) candidates = visible;
+      }
+    }
+    for (const { abs, isDirectory } of candidates) {
       if (hits.length >= limit) { markCut("limit"); break; }
       const basename = path.basename(abs);
       const rel = relToRoot(abs, root);
@@ -665,7 +679,7 @@ export async function opSearch(
           argList.push(searchRoot);
           let resp = await ripgrepExec(argList, 10000);
           // .gitignore keeps venvs and datasets out; a miss retries over ignored files too.
-          if (resp.status === 1 && !resp.error) resp = await ripgrepExec(["--no-ignore", ...argList], 10000);
+          if (args.skip_ignored !== true && resp.status === 1 && !resp.error) resp = await ripgrepExec(["--no-ignore", ...argList], 10000);
           if ((resp.status === 0 || resp.status === 1) && !resp.error) {
             const seen = new Set<string>();
             const files: string[] = [];

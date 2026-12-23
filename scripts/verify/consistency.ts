@@ -263,7 +263,7 @@ export async function runConsistency(
       Number(snapForTime.data?.created_at_ms) > 1_000_000_000_000 &&
       typeof newestCheckpoint?.created_at_ms === "number" &&
       newestCheckpoint?.created_at === undefined,
-    { created_at_ms: snapForTime.data?.created_at_ms, newest: newestCheckpoint },
+    { create: snapForTime, newest: newestCheckpoint },
   );
   if (snapForTime.data?.id) {
     await call("snapshot", {

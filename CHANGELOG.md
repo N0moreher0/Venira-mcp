@@ -4,6 +4,9 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+- Fixed: snapshot creation no longer fails with `EPERM` on Windows when a blob rename collides or is briefly locked.
+- Fixed: file-name search (and so `plan_read_batch`) no longer returns `.gitignore`d files when tracked files match.
+
 - `memory`: new `outline`, `append`, `replace` and `drop` actions edit part of the handoff note without resending it.
 
 ## 6.3.0 - 2026-12-23
