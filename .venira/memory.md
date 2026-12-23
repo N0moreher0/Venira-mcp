@@ -1,5 +1,9 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: planner + snapshot EPERM - XONG
+- npm run verify exit 0. Planner search dung skip_ignored; fixture planner chuyen ra verify-plan-fixture-* (vi .verify-tmp bi ignore). storeBlob retry EPERM/EACCES/EBUSY (chua co test rieng cho race).
+- Chua lam: npm deprecate 6.2.0 (user tu npm login). Can restart MCP de nap dist.
+
 ## 2026-12-23: memory outline/append/replace/drop + don file - XONG (7780375)
 - test:memory 61/61. Local verify con fail plan_read_batch_ranks_source vi quet .tmp-ocr (bug nho: planner khong theo .gitignore).
 - Chua lam: npm deprecate 6.2.0 (may chua npm login, user tu chay).
