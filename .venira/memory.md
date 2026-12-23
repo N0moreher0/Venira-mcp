@@ -1,5 +1,10 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: DA PHAT HANH v6.3.1 (tag ad3d7bb)
+- Release run #94 thanh cong, npm venira-mcp latest = 6.3.1 (kiem tra qua github.com + registry).
+- Con de y: phan shell policy trong verify thinh thoang timeout 60s tren may local; CI xanh.
+- Poll CI: tong thoi gian cho cua 1 execute_js < 3 phut (client cat o 4 phut, timeout_s khong keo dai duoc), roi goi tiep.
+
 ## 2026-12-23: planner + snapshot EPERM - XONG
 - npm run verify exit 0. Planner search dung skip_ignored; fixture planner chuyen ra verify-plan-fixture-* (vi .verify-tmp bi ignore). storeBlob retry EPERM/EACCES/EBUSY (chua co test rieng cho race).
 - Chua lam: npm 6.2.0 da deprecate (xac nhan bang npm view), da restart MCP.
