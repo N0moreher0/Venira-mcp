@@ -4,6 +4,12 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+### Minimal mode: CI and health, faster search (2026-12-23)
+
+- New SDK calls `venira.ci(action)` (status, wait, logs, rerun, cancel, trigger; repo and branch auto-detected) and `venira.health()`.
+- Fixed: `raw("health")`, `trace_status`, `read_audit` and `shell_cancel_session` answered `Unknown operation`.
+- Content search honors `.gitignore`; ignored files are searched only when nothing else matches.
+
 ### `screen_inspect` external OCR (2026-12-23)
 
 - Optional RapidOCR engine with a custom recognition model (`~/.venira/ocr.json` or `VENIRA_OCR_CONFIG`); falls back to Windows.Media.Ocr. Lone icon glyphs read as Han are dropped, and box coordinates are no longer offset twice.

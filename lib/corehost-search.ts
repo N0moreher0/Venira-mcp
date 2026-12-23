@@ -649,7 +649,7 @@ export async function opSearch(
     if (envFlag("VENIRA_USE_RIPGREP", true) && kind === "literal_content" && !countOnly && filesOnly) {
       if (await ripgrepInstalled()) {
         try {
-          const argList = ["-l", "--max-filesize=1M", "--color=never", "--no-ignore", "--no-ignore-vcs"];
+          const argList = ["-l", "--max-filesize=1M", "--color=never", "--no-ignore-global"];
           for (const ign of [".git", "node_modules", "target", "dist", "build", ".next", ".venv", "__pycache__", ".cache", ".turbo", "coverage"]) {
             argList.push("--glob", `!**/${ign}/**`);
           }
@@ -663,7 +663,9 @@ export async function opSearch(
           if (excludeGlob && !String(excludeGlob).includes("/")) argList.push("--glob", `!${excludeGlob}`);
           if (!includeHidden) { argList.push("--glob", "!**/.*"); argList.push("--glob", "!**/.*/**"); }
           argList.push(searchRoot);
-          const resp = await ripgrepExec(argList, 10000);
+          let resp = await ripgrepExec(argList, 10000);
+          // .gitignore keeps venvs and datasets out; a miss retries over ignored files too.
+          if (resp.status === 1 && !resp.error) resp = await ripgrepExec(["--no-ignore", ...argList], 10000);
           if ((resp.status === 0 || resp.status === 1) && !resp.error) {
             const seen = new Set<string>();
             const files: string[] = [];
@@ -731,7 +733,7 @@ export async function opSearch(
           // .gitignore/global ignore because the JS walker does not.
           // Hidden files follow include_hidden, and the same built-in
           // IGNORED directories are excluded by glob.
-          const argList = ["--json", "-n", "--max-filesize=1M", "--color=never", "--no-ignore", "--no-ignore-vcs"];
+          const argList = ["--json", "-n", "--max-filesize=1M", "--color=never", "--no-ignore-global"];
           for (const ign of [".git","node_modules","target","dist","build",".next",".venv","__pycache__",".cache",".turbo","coverage"]) {
             argList.push("--glob", `!**/${ign}/**`);
           }

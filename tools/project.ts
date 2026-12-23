@@ -18,7 +18,7 @@ import type { RecentFilesDeps } from "./project-recent.js";
 import { dataDirFor, type HealthDeps } from "./project-health.js";
 import type { HybridDeps } from "./project-hybrid.js";
 import type { BatchDeps } from "./project-batch.js";
-import { SHELL_ELICIT, runShell, type ShellDeps } from "./project-shell.js";
+import { SHELL_ELICIT, runCancelShellSession, runShell, type ShellDeps } from "./project-shell.js";
 import { runMemory } from "./project-memory.js";
 import { createWorkflowRunners } from "./project-workflow.js";
 import { createOperationRunners } from "./project-operations.js";
@@ -41,7 +41,9 @@ import { registerVcsTools } from "./project-register-vcs.js";
 import { registerGitTools } from "./project-register-git.js";
 import { registerFileTools } from "./project-register-files.js";
 import { registerShellTools } from "./project-register-shell.js";
-import { registerOpsTools } from "./project-register-ops.js";
+import { registerOpsTools, runTraceStatus } from "./project-register-ops.js";
+import { runReadAudit } from "./project-audit.js";
+import { runHealth } from "./project-health.js";
 import { registerCodeIntelTools } from "./project-register-codeintel.js";
 import { registerWorkflowTools } from "./project-register-workflow.js";
 import {
@@ -282,6 +284,14 @@ export function registerProjectTools(server: McpServer): void {
         return runShell(args as Args, server, shellDeps);
       case "memory":
         return runMemory(args as Args);
+      case "health":
+        return runHealth(args as Args, healthDeps);
+      case "trace_status":
+        return Promise.resolve(runTraceStatus(args as Args));
+      case "read_audit":
+        return runReadAudit(args as Args, auditDbPath());
+      case "shell_cancel_session":
+        return runCancelShellSession(shellDeps);
       case "screen_inspect":
         return runScreenInspectText(args as Args);
       case "screen_act":

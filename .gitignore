@@ -62,3 +62,5 @@ Desktop.ini
 # Local-only notes and client config (never commit)
 /commit-msg.txt
 /opencode.jsonc
+
+.tmp-ocr/

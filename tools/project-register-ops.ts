@@ -38,6 +38,27 @@ export type OpsToolsDeps = {
   clearCaches: () => void;
 };
 
+export function runTraceStatus(args: Args): ToolResult {
+  const started = performance.now();
+  const requestId = newRequestId();
+  const limit = typeof args.limit === "number" ? args.limit : 20;
+  const recent = recentTraces(limit);
+  const response: RustResponse = {
+    status: "completed",
+    result: {
+      kind: "trace_status",
+      data: {
+        ...traceSnapshot(),
+        recent,
+      },
+    },
+    truncated: false,
+  };
+  const elapsedMs = performance.now() - started;
+  recordMetric("trace_status", elapsedMs, true);
+  return toolResult(buildEnvelope("trace_status", response, { requestId, elapsedMs, cached: false }));
+}
+
 export function registerOpsTools(server: McpServer, deps: OpsToolsDeps): void {
   const { runOne, runCreate, healthDeps, auditDbPath, shellDeps, sdkDispatch, clearCaches } = deps;
   server.registerTool(
@@ -162,26 +183,7 @@ export function registerOpsTools(server: McpServer, deps: OpsToolsDeps): void {
         limit: z.number().int().min(1).max(100).optional().describe("How many recent traces to return (default 20, max 100)."),
       },
     },
-    (args) => {
-      const started = performance.now();
-      const requestId = newRequestId();
-      const limit = typeof args.limit === "number" ? args.limit : 20;
-      const recent = recentTraces(limit);
-      const response: RustResponse = {
-        status: "completed",
-        result: {
-          kind: "trace_status",
-          data: {
-            ...traceSnapshot(),
-            recent,
-          },
-        },
-        truncated: false,
-      };
-      const elapsedMs = performance.now() - started;
-      recordMetric("trace_status", elapsedMs, true);
-      return toolResult(buildEnvelope("trace_status", response, { requestId, elapsedMs, cached: false }));
-    },
+    (args) => runTraceStatus(args as Args),
   );
 
   server.registerTool(

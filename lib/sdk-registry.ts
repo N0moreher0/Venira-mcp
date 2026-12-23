@@ -136,6 +136,16 @@ export const SDK_API_CORE: readonly SdkApiEntry[] = [
     doc: "Import/dependency graph of the workspace.",
   },
   {
+    name: "ci",
+    signature: 'ci(action?: "status" | "wait" | "logs" | "rerun" | "cancel" | "trigger", opts?: CiOpts): Promise<Env>',
+    doc: "CI of the current branch, repo auto-detected. logs = failing step excerpt; wait: repeat while data.done=false; rerun/cancel need opts.reason; trigger needs opts.workflow.",
+  },
+  {
+    name: "health",
+    signature: "health(opts?: { sections?: string[] }): Promise<Env>",
+    doc: "Server, warnings, capability and shell state.",
+  },
+  {
     name: "help",
     signature: 'help(topic?: "ci" | "pr" | "secret" | "audit" | "ops"): string',
     doc: "Signatures for the advanced groups (string; console.log it).",
