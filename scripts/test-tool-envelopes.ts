@@ -176,7 +176,8 @@ try {
   await check("shell_nonzero_exit_hint", () => {
     const env = shellEnvelope(3);
     assert.equal(env.ok, true, "the command ran, so ok stays true");
-    assert.equal(env.command_status, "failed");
+    assert.equal(env.status, "failed");
+    assert.equal(env.command_status, undefined);
     assert.match(String(env.hint), /Command failed \(exit_code 3/);
   });
   await check("shell_zero_exit_no_failure_hint", () =>
@@ -197,9 +198,9 @@ try {
         data: { running: false, exit_code: -1, cancelled: true },
       },
     }) as Record<string, any>;
-    assert.equal(timedOut.command_status, "failed");
+    assert.equal(timedOut.status, "failed");
     assert.match(timedOut.hint, /timed out/);
-    assert.equal(cancelled.command_status, "cancelled");
+    assert.equal(cancelled.status, "cancelled");
     assert.match(cancelled.hint, /cancelled/);
   });
 

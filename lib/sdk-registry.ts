@@ -288,7 +288,7 @@ export function sdkHelpText(topic?: string): string {
  */
 export function minimalInstructions(workspace: string): string {
   return `Venira coding tools operate on the workspace ${workspace}. Mode minimal: you see TWO tools.
-Every call returns a JSON envelope: { ok, status, request_id, kind, data, hint?, next_actions?, command_status?, elapsed_ms }. On failure: { ok:false, error:{ code, message } } and the MCP result has isError=true. Read "hint" and "next_actions" first.
+Every call returns a JSON envelope: { ok, status, request_id, kind, data, hint?, next_actions?, elapsed_ms }. On failure: { ok:false, error:{ code, message } } and the MCP result has isError=true. Read "hint" and "next_actions" first.
 
 How to work here
 1. EVERYTHING goes through execute_js: read/search/edit/write/snapshot/git/memory/shell are functions on the frozen global venira. BATCH many operations into ONE execute_js call (a string of awaits) instead of one call per operation.

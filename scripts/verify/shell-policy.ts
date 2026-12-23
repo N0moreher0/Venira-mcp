@@ -1004,7 +1004,7 @@ export async function runShellPolicy(
       failingTwice?.data?.ran === false &&
       typeof failingTwice?.data?.previous?.exit_code === "number",
     {
-      first: failingOnce?.error?.code ?? failingOnce?.command_status,
+      first: failingOnce?.error?.code ?? failingOnce?.status,
       second: failingTwice?.error,
       previous: failingTwice?.data?.previous,
     },

@@ -137,7 +137,12 @@ export async function executeJs(
   // snippet to ESM and the preamble restores `require`.
   const esm = bridge !== undefined ? true : looksLikeEsm(code);
   const prefix = esm ? ESM_PREAMBLE + (bridge ? SDK_CHILD_PREAMBLE : "") : "";
-  const input = `${prefix}${code}`;
+  const hasStaticModuleSyntax = /(^|\n)\s*(?:import[\s{*'"]|export[\s{*])/m.test(code);
+  const useAsyncIife = bridge !== undefined && /(^|[^.\w$])await[\s(]/.test(code) && !hasStaticModuleSyntax;
+  const snippet = useAsyncIife
+    ? "(async () => {\n" + code + "\n})().catch((error) => { console.error(error); process.exitCode = 1; });"
+    : code;
+  const input = prefix + snippet;
   const inputType = esm ? ["--input-type=module"] : [];
   return await new Promise<JsResult>((resolve) => {
     let spawnError: Error | null = null;

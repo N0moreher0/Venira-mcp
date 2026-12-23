@@ -1,6 +1,6 @@
 /**
  * Standardizes the envelope returned by every venira tool:
- *   { ok, status, request_id, kind, data, truncated, summary, hint, cached, command_status }
+ *   { ok, status, request_id, kind, data, truncated, summary, hint, cached }
  * and on failure:
  *   { ok:false, status:"failed", request_id, kind, error:{code, message, retryable}, hint }
  */
@@ -65,7 +65,6 @@ export type Envelope = {
   trimmed?: boolean;
   /** Some items of a batch succeeded while others failed (roadmap item 15, P1). */
   partial?: boolean;
-  command_status?: "running" | "succeeded" | "failed" | "cancelled" | "unknown";
 };
 
 const PREVIEW_BYTES = 8 * 1024;
@@ -95,7 +94,7 @@ function truncateUtf8(value: string, maxBytes: number): { text: string; truncate
   return { text: value, truncated: false };
 }
 
-function commandStatus(data: Loose): NonNullable<Envelope["command_status"]> {
+function commandStatus(data: Loose): "running" | "succeeded" | "failed" | "cancelled" | "unknown" {
   if (data.running === true) return "running";
   if (data.cancelled === true) return "cancelled";
   if (data.timed_out === true) return "failed";
@@ -231,7 +230,6 @@ export function summarize(kind: string, data: unknown): unknown {
       run_id: data.run_id,
       shell: data.shell,
       running: data.running === true,
-      command_status: commandStatus(data),
       exit_code: data.exit_code ?? null,
       cancelled: data.cancelled === true,
       timed_out: data.timed_out === true,
@@ -465,13 +463,9 @@ export function buildEnvelope(
     request_id: options.requestId ?? newRequestId(),
     kind,
   };
-  // Roadmap item 15 (P2): `status: "completed"` next to
-  // `command_status: "running"` read as a contradiction. `status` now names
-  // what happened to the COMMAND (the call itself always succeeded, so
-  // `ok` stays true): "running", "failed", "cancelled" or "completed".
+  // status reports the command outcome; ok means shell dispatch succeeded.
   if (kind === "shell_run" && isObject(data)) {
     const status = commandStatus(data);
-    envelope.command_status = status;
     envelope.status =
       status === "running"
         ? "running"
@@ -488,11 +482,8 @@ export function buildEnvelope(
   if (incomplete) envelope.incomplete = true;
   if (options.cached) envelope.cached = true;
   if (hint) envelope.hint = hint;
-  // Roadmap item 15 (P2): a failed snippet came back as ok:true with
-  // data.ok:false - two truths to read. The envelope now carries the same
-  // command_status the shell tools use, and `status` names the outcome.
+  // js_execute status reports whether snippet execution succeeded.
   if (kind === "js_execute" && isObject(data)) {
-    envelope.command_status = data.ok === true ? "succeeded" : "failed";
     envelope.status = data.ok === true ? "completed" : "failed";
   }
 

@@ -229,6 +229,17 @@ await check("bridge e2e: concurrent calls stay alive and return separately", asy
   assert.ok(r.stdout_tail.includes("true/true"));
 });
 
+await check("bridge e2e: static imports with top-level await remain modules", async () => {
+  const calls: Call[] = [];
+  const r = await runSnippet(
+    'import { pathToFileURL } from "node:url"; const here = pathToFileURL(process.cwd()).href; const value = await venira.search("seed"); console.log(value.ok + "/" + here.startsWith("file:"));',
+    calls,
+  );
+  expectOk(r, "static import and await");
+  assert.deepEqual(calls.map((c) => c.op), ["search"]);
+  assert.ok(r.stdout_tail.includes("true/true"));
+});
+
 await check("bridge e2e: shellStatus action=cancel maps to the cancel op + kill_key", async () => {
   const calls: Call[] = [];
   const r = await runSnippet(

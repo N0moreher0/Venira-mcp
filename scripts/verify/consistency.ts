@@ -10,7 +10,7 @@
  *   3. Timestamps: the audit rows were in seconds, the snapshots and traces
  *      in milliseconds. Now everything is epoch milliseconds with the unit
  *      in the field name, and every "recent list" reads newest-first.
- *   4. `shell_run`: `status: "completed"` next to `command_status: "running"`
+ *   4. shell_run status reports the command outcome directly.
  *      was a contradiction. Now `status` names what happened to the command.
  *   5. `health`: `capability.project_id: "chat-terminal"` was the
  *      fallback id and did not say so.
@@ -333,9 +333,8 @@ export async function runConsistency(
     "shell_run_status_reports_a_failed_command",
     failing.ok === true &&
       failing.status === "failed" &&
-      failing.command_status === "failed" &&
       typeof failing.data?.exit_code === "number",
-    { status: failing.status, command_status: failing.command_status },
+    { status: failing.status },
   );
   const passing = asEnvelope(
     await call("shell_run", {
@@ -347,7 +346,7 @@ export async function runConsistency(
   check(
     "shell_run_status_reports_a_finished_command",
     passing.ok === true && passing.status === "completed",
-    { status: passing.status, command_status: passing.command_status },
+    { status: passing.status },
   );
   await fs.writeFile(
     path.join(dir, "consistency-loop.js"),
@@ -367,7 +366,7 @@ export async function runConsistency(
   check(
     "shell_run_status_reports_a_running_command",
     running.ok === true && running.status === "running",
-    { status: running.status, command_status: running.command_status, data: running.data },
+    { status: running.status, data: running.data },
   );
   const runningRunId = String(running.data?.run_id ?? "");
   if (runningRunId) {
