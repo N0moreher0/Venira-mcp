@@ -1,5 +1,8 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: DA PHAT HANH v6.3.0 (f15cbe8)
+- Tag v6.3.0 da push; release.yml: build/release/docker success, npm = 6.3.0. Gom fix node:sqlite fallback.
+
 ## 2026-12-23: better-sqlite3 khi npm 12 chan script - XONG (chua tag v6.2.0)
 - lib/sqlite.ts fallback node:sqlite (Node >= 22.13); launcher chi rebuild tren Node cu. Win npm 12.2.3 cai goi: native=false, audit ghi/verify OK; verify 558 pass (worktree sach). Goi moi: .tmp-ocr/venira-mcp-6.2.0.tgz.
 - Worktree chinh: npm run verify fail o test-tool-envelopes do tools/project-memory.ts dang sua do (chat khac).
