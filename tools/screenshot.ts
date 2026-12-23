@@ -1853,7 +1853,7 @@ interface ScreenBackend {
   /** Accessibility-tree controls in GLOBAL physical pixels (tier 1), when the OS offers them. */
   a11y?(target: CaptureTarget, budgetMs: number, max: number): Promise<Detection[]>;
   /** Windows.Media.Ocr text lines in GLOBAL physical pixels (Windows hosts that expose WinRT). */
-  ocr?(x: number, y: number, w: number, h: number, maxLines: number, image?: Raster): Promise<OcrLine[]>;
+  ocr?(x: number, y: number, w: number, h: number, maxLines: number, image?: Raster, skipBusy?: boolean): Promise<OcrLine[] & { busy?: boolean }>;
   listWindows?(): Promise<WindowInfo[]>;
   mouse(kind: MouseKind, x: number, y: number): Promise<void>;
   /** Press at the start, move in steps, release at the end - the real mouse (Windows only for now). */
@@ -2141,13 +2141,14 @@ class WindowsBackend implements ScreenBackend {
     const reply = await this.request("windows", {}, 15000);
     return Array.isArray(reply.windows) ? (reply.windows as WindowInfo[]) : [];
   }
-  async ocr(x: number, y: number, w: number, h: number, maxLines: number, image?: Raster): Promise<OcrLine[]> {
+  async ocr(x: number, y: number, w: number, h: number, maxLines: number, image?: Raster, skipBusy = false): Promise<OcrLine[] & { busy?: boolean }> {
     const external = image ? externalOcrConfig() : null;
     if (image && external) {
       const png = tempPng();
       try {
         await fs.writeFile(png, pngEncode(image));
-        const found = await externalOcr(external, png, maxLines);
+        const found = await externalOcr(external, png, maxLines, skipBusy);
+        if (found === null) return Object.assign([] as OcrLine[], { busy: true });
         return found.map((l) => ({
           box: [x + Math.round(l.x), y + Math.round(l.y), x + Math.round(l.x + l.w), y + Math.round(l.y + l.h)] as [number, number, number, number],
           text: l.t,
@@ -3034,7 +3035,8 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
     const ocrMode = options.ocrFallback ?? "auto";
     if (ocrMode !== "off" && backend.ocr && (ocrMode === "on" || detections.length < SPARSE_A11Y)) {
       try {
-        const lines = await backend.ocr(regionX, regionY, region.width, region.height, Math.min(maxElements, 100), region);
+        const lines = await backend.ocr(regionX, regionY, region.width, region.height, Math.min(maxElements, 100), region, ocrMode === "auto");
+        if (lines.busy) warnings.push("ocr skipped: the screen is changing a lot; capture again once it settles, or pass ocr_fallback=on");
         const ocrDets: Detection[] = lines
           .filter((l) => l.text.length > 0 && l.box[2] - l.box[0] >= 4 && l.box[3] - l.box[1] >= 4)
           // OCR boxes are global; detections are region-local until numberElements adds the origin.

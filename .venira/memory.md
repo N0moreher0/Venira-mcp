@@ -1,5 +1,8 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: OCR bo qua khi man hinh doi nhieu - XONG (cho restart)
+- ocr_fallback=auto: doi > 40% so voi khung truoc -> khong OCR, co warning; khung on dinh sau do doc day du. 'on' luon doc. Test .tmp-ocr/busy.py + screen-v3 pass; chua test live.
+
 ## 2026-12-23: OCR chi doc lai vung doi (buoc 2) - XONG (cho restart)
 - WORKER trong tools/ocr-external.ts: regions()/read_frame(); giu dong cu ngoai vung doi, doi > 40% thi doc ca khung. Test .tmp-ocr/dirty2.py 1920x1080: 0.4-0.6 s so voi 2.3-3 s. Cuon man hinh khong nhanh hon.
 - build + test:screen-v3 pass; chua test live.
