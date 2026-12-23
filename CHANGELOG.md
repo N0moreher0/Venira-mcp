@@ -4,11 +4,13 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
-## 6.2.0 - 2026-12-23
+## 6.3.0 - 2026-12-23
 
 ### Audit trail without install scripts
 
 - Fixed: the audit trail no longer depends on the `better-sqlite3` install script (blocked by npm 12). Node >= 22.13 falls back to the built-in `node:sqlite`.
+
+## 6.2.0 - 2026-12-23
 
 ### Minimal mode: CI and health, faster search (2026-12-23)
 
