@@ -4,6 +4,8 @@ Local release notes for venira-mcp. Not published (not listed in `package.json` 
 
 ## Unreleased
 
+- `memory`: new `outline`, `append`, `replace` and `drop` actions edit part of the handoff note without resending it.
+
 ## 6.3.0 - 2026-12-23
 
 ### Audit trail without install scripts

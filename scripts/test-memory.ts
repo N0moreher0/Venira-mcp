@@ -83,7 +83,7 @@ try {
   const empties = [await call({ action: "write", content: "" }), await call({ action: "write", content: "  \n " }), await call({ action: "write" })];
   check("empty or missing content: error", empties.every((r) => r.isError && r.env.ok === false), empties.map((r) => r.env));
 
-  const badAction = await call({ action: "append", content: "z" });
+  const badAction = await call({ action: "purge", content: "z" });
   check("unknown action: error", badAction.isError && badAction.env.ok === false, badAction.env);
 
   const still = await call({ action: "read" });
@@ -147,6 +147,77 @@ try {
   // atomic write leaves nothing behind
   const leftovers = fs.readdirSync(path.dirname(file)).filter((name) => name.endsWith(".tmp"));
   check("no .tmp files left behind", leftovers.length === 0, leftovers);
+
+
+  // partial actions: outline / append / replace / drop
+  fs.rmSync(path.join(workspaceDir, ".venira"), { recursive: true, force: true });
+  const o0 = await call({ action: "outline" });
+  check("outline with no note: exists=false, no sections, version new", o0.env.ok === true && o0.env.data?.exists === false && (o0.env.data?.sections as unknown[]).length === 0 && o0.env.data?.version === "new", o0.env);
+  const dropMissing = await call({ action: "drop", sections: ["Chat 3"] });
+  check("drop with no note: invalid_request", dropMissing.isError && dropMissing.env.error?.code === "invalid_request", dropMissing.env);
+
+  const note = "# Handoff\n\n## Goal\nship drag\n\n## Chat 3\nold log A\n\n### detail\nsub of chat 3\n\n## Chat 2\nold log B\n\n## Next\n- run verify\n";
+  await call({ action: "write", content: note });
+  const o1 = await call({ action: "outline" });
+  const heads = (o1.env.data?.sections as Array<{ heading: string; level: number; bytes: number }>).map((s) => s.heading);
+  check("outline lists every heading in order with level and bytes", JSON.stringify(heads) === JSON.stringify(["# Handoff", "## Goal", "## Chat 3", "### detail", "## Chat 2", "## Next"]), o1.env.data);
+  check("outline: free_bytes and version are reported", o1.env.data?.free_bytes === MEMORY_MAX_BYTES - Buffer.byteLength(note) && typeof o1.env.data?.version === "string", o1.env.data);
+  check("outline: a parent section counts its children", (o1.env.data?.sections as Array<{ heading: string; bytes: number }>).find((s) => s.heading === "## Chat 3")!.bytes === Buffer.byteLength("## Chat 3\nold log A\n\n### detail\nsub of chat 3\n\n"), o1.env.data);
+
+  // headings inside a fenced block are text, not sections
+  await call({ action: "write", content: "# T\n\n## Real\n```\n## not a heading\n```\n" });
+  const oFence = await call({ action: "outline" });
+  check("outline skips headings inside fenced code", (oFence.env.data?.sections as unknown[]).length === 2, oFence.env.data);
+  await call({ action: "write", content: note });
+
+  // append
+  const v1 = (await call({ action: "outline" })).env.data?.version as string;
+  const ap = await call({ action: "append", content: "## Chat 4\nnew log", if_version: v1 });
+  check("append: ok, adds a newline-terminated block at the end", ap.env.ok === true && fs.readFileSync(file, "utf8") === note + "## Chat 4\nnew log\n" && ap.env.data?.appended_bytes === Buffer.byteLength("## Chat 4\nnew log"), ap.env);
+  const apStale = await call({ action: "append", content: "x", if_version: v1 });
+  check("append with a stale if_version: conflict, note untouched", apStale.isError && apStale.env.error?.code === "conflict" && fs.readFileSync(file, "utf8") === note + "## Chat 4\nnew log\n", apStale.env);
+  const apEmpty = await call({ action: "append", content: "  " });
+  check("append with empty content: invalid_request", apEmpty.isError && apEmpty.env.error?.code === "invalid_request", apEmpty.env);
+
+  // replace
+  const rp = await call({ action: "replace", old_str: "old log A", new_str: "old log A (done)" });
+  check("replace: one exact match is changed in place", rp.env.ok === true && fs.readFileSync(file, "utf8").includes("old log A (done)"), rp.env);
+  const rpMany = await call({ action: "replace", old_str: "old log", new_str: "x" });
+  check("replace: a text that matches twice is refused with the count", rpMany.isError && String(rpMany.env.error?.message).includes("2 places"), rpMany.env);
+  const rpNone = await call({ action: "replace", old_str: "does not exist", new_str: "x" });
+  check("replace: a missing text is refused", rpNone.isError && String(rpNone.env.error?.message).includes("not found"), rpNone.env);
+  const rpDel = await call({ action: "replace", old_str: "new log\n", new_str: "" });
+  check("replace: empty new_str deletes the text", rpDel.env.ok === true && !fs.readFileSync(file, "utf8").includes("new log"), rpDel.env);
+
+  // drop
+  const before = fs.readFileSync(file, "utf8");
+  const dr = await call({ action: "drop", sections: ["chat 3"] });
+  const afterDrop = fs.readFileSync(file, "utf8");
+  check("drop: removes the section and its sub-sections, keeps the rest", dr.env.ok === true && !afterDrop.includes("Chat 3") && !afterDrop.includes("sub of chat 3") && afterDrop.includes("## Goal") && afterDrop.includes("## Chat 2") && afterDrop.includes("## Next"), afterDrop);
+  check("drop: reports what went and how much it freed", (dr.env.data?.dropped as Array<{ heading: string }>)[0].heading === "## Chat 3" && dr.env.data?.freed_bytes === Buffer.byteLength(before) - Buffer.byteLength(afterDrop) && Number(dr.env.data?.freed_bytes) > 0, dr.env.data);
+  check("drop: no stacked blank lines at the seam", !/\n{3,}/.test(afterDrop), JSON.stringify(afterDrop));
+  const drAmbig = await call({ action: "drop", sections: ["Chat"] });
+  check("drop: a prefix that matches several sections is refused, nothing changes", drAmbig.isError && String(drAmbig.env.error?.message).includes("matches") && fs.readFileSync(file, "utf8") === afterDrop, drAmbig.env);
+  const drNone = await call({ action: "drop", sections: ["Nope"] });
+  check("drop: an unknown heading lists the real ones", drNone.isError && String(drNone.env.hint).includes("## Goal"), drNone.env);
+  const drBoth = await call({ action: "drop", sections: ["## Chat 2", "Next"] });
+  check("drop: several headings in one call (leading ## is optional)", drBoth.env.ok === true && fs.readFileSync(file, "utf8") === "# Handoff\n\n## Goal\nship drag\n\n## Chat 4\n", JSON.stringify(fs.readFileSync(file, "utf8")));
+  await call({ action: "write", content: note });
+  const drNested = await call({ action: "drop", sections: ["Chat 3", "detail"] });
+  check("drop: a child picked with its own parent is dropped once", drNested.env.ok === true && (drNested.env.data?.dropped as unknown[]).length === 1, drNested.env);
+  const drAll = await call({ action: "drop", sections: ["Handoff"] });
+  check("drop: dropping the whole note is refused (use write)", drAll.isError && String(drAll.env.error?.message).includes("nothing would remain"), drAll.env);
+  const drStale = await call({ action: "drop", sections: ["Goal"], if_version: "deadbeef0000" });
+  check("drop with a stale if_version: conflict", drStale.isError && drStale.env.error?.code === "conflict", drStale.env);
+
+  // the point of it all: a full note can be trimmed and extended without resending it
+  const filler = "## Old runs\n" + "x".repeat(MEMORY_MAX_BYTES - 200) + "\n";
+  await call({ action: "write", content: "# Handoff\n\n" + filler });
+  const full = await call({ action: "append", content: "## New\n" + "y".repeat(400) });
+  check("append over the cap: refused and points at outline/drop", full.isError && String(full.env.hint).includes("drop"), full.env);
+  const freed = await call({ action: "drop", sections: ["Old runs"] });
+  const fits = await call({ action: "append", content: "## New\n" + "y".repeat(400) });
+  check("after dropping the stale section the same append fits", freed.env.ok === true && fits.env.ok === true, fits.env);
 
   assert.ok(fs.existsSync(workspaceDir));
 } finally {
