@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { recordMetric } from "../lib/metrics.js";
 import { buildEnvelope, errorEnvelope, newRequestId, toolResult } from "../lib/output.js";
 import type { RustResponse, ToolResult } from "../lib/output.js";
@@ -90,6 +91,20 @@ export function createReadPlanRunner({ execute, queryRecentFiles, workspaceRoot 
         for (const hit of nameHits) addCandidate(String(hit.relative_path ?? ""), `name:${keyword}`, NAME_HIT_POINTS);
       } catch {
         /* filename search is a bonus signal: content hits still stand */
+      }
+    }
+
+    // Search backends without ripgrep do not read .gitignore, so ask git. Explicit files_hint stays.
+    if (candidates.size > 0) {
+      const ignored = spawnSync("git", ["-C", workspaceRoot, "check-ignore", "-z", "--stdin"], {
+        input: [...candidates.keys()].join("\0"),
+        encoding: "utf8",
+        timeout: 5000,
+        windowsHide: true,
+      });
+      // Exit 1 = nothing ignored; 128 = not a git repository: keep everything.
+      if (ignored.status === 0) {
+        for (const rel of ignored.stdout.split("\0")) if (!hints.includes(rel)) candidates.delete(rel);
       }
     }
 
