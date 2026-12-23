@@ -1,5 +1,9 @@
 # venira-mcp - handoff note
 
+## 2026-12-23: memory outline/append/replace/drop + don file - XONG (7780375)
+- test:memory 61/61. Local verify con fail plan_read_batch_ranks_source vi quet .tmp-ocr (bug nho: planner khong theo .gitignore).
+- Chua lam: npm deprecate 6.2.0 (may chua npm login, user tu chay).
+
 ## 2026-12-23: DA PHAT HANH v6.3.0 (f15cbe8)
 - Tag v6.3.0 da push; release.yml: build/release/docker success, npm = 6.3.0. Gom fix node:sqlite fallback.
 
