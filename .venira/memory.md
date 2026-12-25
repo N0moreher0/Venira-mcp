@@ -27,3 +27,8 @@
 - switch_workspace added to minimal mode (4 tools, budget 14166); verify 546 passed. plan_read_batch was already removed in 7.0.0.
 - Removed explain_error (expert 42 tools); git gained fetch/pull(ff-only)/show/restore (lib/corehost-git-sync.ts); cache_clear callable via venira.raw. build, check:docs, test:git-local, test:minimal-mode, verify (533) passed.
 - Skills repo checked after explain_error removal: no explain_error/plan_read_batch references; README now says venira.raw("cache_clear").
+
+## 2026-12-25: v8.0.0 released
+- Commits 6175376 (release), 576e9d1 (doctor expects 43 tools). Tag v8.0.0 -> 576e9d1 (first run cancelled before publish). CI and Release green; npm shows 8.0.0.
+- Release checklist: also update scripts/doctor.ts expectedTools when tool count changes (check:docs does not cover it).
+- Still open: Glama/catalog refresh; reinstall the venira-coding-workflow plugin in Claude (installed copy is old).
