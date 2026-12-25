@@ -242,8 +242,8 @@ Four tool modes set which tools the client sees. Set via `VENIRA_TOOL_MODE` env 
 |---|---|---|
 | `minimal` | **3** | `execute_js` (the one door; the JS SDK rides in its description) + `shell_status` (poll a background run; in this mode it also cancels with `action="cancel"` + `kill_key`) + `screen_inspect` (screenshot as an image block + element map) |
 | `core` | **18** | Allowlist: `shell_run`, `shell_status`, `shell_cancel`, `execute_js`, `read_file`, `search`, `list_files`, `recent_files`, `outline_symbol`, `edit_file` (single **and** multi-file via `edits[]` with per-item `relative_path`, or `requests[]` on `read_file`), `write_file`, `delete_path`, `create`, `move_path`, `snapshot`, `git`, `memory`, `switch_workspace` |
-| `default` | **31** | Read/write/edit/search, code intel, snapshots, shell, `delete_path`, `execute_js` — **no** CI/CD; `explain_error` is expert-only |
-| `expert` | **43** | Everything in default + `pr_*`, `ci_*`, `explain_error` |
+| `default` | **31** | Read/write/edit/search, code intel, snapshots, shell, `delete_path`, `execute_js` — **no** CI/CD |
+| `expert` | **42** | Everything in default + `pr_*`, `ci_*` |
 
 Measured context cost (`npm run bench:modes`, 2026-11-24, `venira-mcp@6.1.0`): the same five-file read → edit → shell task costs **~22,632 estimated tokens in `default`, ~16,500 in `core`, ~2,893 in `minimal`** (`bytes / 4`; the advertised surface dominates, all modes complete the task). Details in section 7 of [`benchmarks.md`](./benchmarks.md).
 
