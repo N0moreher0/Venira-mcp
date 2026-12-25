@@ -18,3 +18,9 @@
 - Remaining: route in interactWithUI; worker must return pid/client origin and check GetNamedPipeServerProcessId; guard/stale checks; then B3 capture via shot. Spec lives in G:\\sindra docs/design/STUDIO_AUTOMATION_BRIDGE_SPEC.md.
 - B2 routed and live-checked (ctrl+p, type, enter added a cube). Next B3: capture via bridge shot, element ids, covered-window and 150% DPI manual check.
 - B3 done and live-checked with Studio covered (OCR elements, click by element id, shot files removed). Not tested: 150% DPI, drag and scroll on a live window.
+
+## 2026-12-25: Studio bridge live check (release, DPI 125%, Studio covered)
+- npm run build + npm run verify: 546 passed.
+- Drag on X gizmo moved Cube -4 -> -2 (console Grab Cube +2.00); wheel works (viewport wheel = camera speed label, not zoom). Drag undone with ctrl+z.
+- Finding: raw x,y actions are not guarded when the window moves after the snapshot (stale check covers element ids only); a drag landed in empty space. Not fixed.
+- Still untested: 150% DPI.
