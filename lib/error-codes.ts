@@ -1,12 +1,11 @@
 /**
- * Venira error codes: the one table the envelope and `explain_error` share.
+ * Venira error codes: the one table every envelope uses.
  *
  * Why this file exists
  * --------------------
  * Two places have to know every code Venira can return:
  *   - the error envelope (`lib/output.ts`), which prints the code and a hint;
- *   - `explain_error` (`lib/diagnostics.ts`), which turns a pasted error into a
- *     diagnosis.
+ *   - tests and docs that enumerate the codes.
  * When the two tables live apart they drift, and the drift is invisible: the
  * envelope happily returns a code the diagnostics table never heard of, so an
  * agent that pasted Venira's own failure got "No known signature matched -
@@ -17,7 +16,7 @@
  *   - ERROR_CODE_HINTS       - the envelope hint: what to do next (one line).
  *   - ERROR_CODE_GUIDES      - the diagnosis: what happened and why.
  *   - ERROR_CODE_NEXT_ACTIONS- the recovery call for the codes that have one.
- * A code with a hand-written rule in lib/diagnostics.ts (path_escape,
+ * A code with a hand-written rule in the hint table (path_escape,
  * stale_content, repeated_failure, ...) is diagnosed there with a richer
  * cause; ERROR_CODE_GUIDES only covers the codes no rule describes.
  */
@@ -183,7 +182,6 @@ export const ERROR_CODE_GUIDES: Record<string, { title: string; cause: string }>
  * Every code the envelope can return.
  *
  * Derived from the hint table so a new code cannot be added to one and
- * forgotten in the other. `explain_error` matches a pasted error against this
- * list; a code that is not here is a code the server cannot produce.
+ * forgotten in the other. A code that is not here is a code the server cannot produce.
  */
 export const ALL_ERROR_CODES: readonly string[] = Object.keys(ERROR_CODE_HINTS);

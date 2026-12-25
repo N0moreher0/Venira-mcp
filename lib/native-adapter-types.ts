@@ -609,35 +609,6 @@ export interface HealthResult {
   };
 }
 
-export interface ExplainErrorArgs {
-  error_text?: string;
-  log_tail?: string;
-  language?: string;
-}
-
-export interface ExplainErrorResult {
-  matched: boolean;
-  summary: string;
-  error_line?: string;
-  language?: string;
-  diagnoses: Array<{
-    rule_id: string;
-    likely_cause: string;
-    suggested_fix: string;
-    retry_hint: string;
-    next_actions: Array<{
-      tool: string;
-      arguments: Record<string, unknown>;
-      why: string;
-    }>;
-  }>;
-  next_actions: Array<{
-    tool: string;
-    arguments: Record<string, unknown>;
-    why: string;
-  }>;
-}
-
 /** Trace */
 export interface TraceStatusArgs {
   limit?: number;
@@ -752,7 +723,6 @@ export interface VeniraCorehost {
   
   // Health / Diagnostics
   health(): Promise<NativeResponse<HealthResult>>;
-  explainError(args: ExplainErrorArgs): Promise<NativeResponse<ExplainErrorResult>>;
   
   // Trace
   traceStatus(args?: TraceStatusArgs): Promise<NativeResponse<TraceStatusResult>>;

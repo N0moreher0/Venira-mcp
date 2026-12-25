@@ -89,8 +89,6 @@ import type {
   GithubConnectPollResult,
   GithubConnectStatusResult,
   HealthResult,
-  ExplainErrorArgs,
-  ExplainErrorResult,
   TraceStatusArgs,
   TraceStatusResult,
   ScopeOpenArgs,
@@ -166,8 +164,6 @@ export type {
   GithubConnectPollResult,
   GithubConnectStatusResult,
   HealthResult,
-  ExplainErrorArgs,
-  ExplainErrorResult,
   TraceStatusArgs,
   TraceStatusResult,
   ScopeOpenArgs,
@@ -600,7 +596,7 @@ export function createCorehost(config: WorkspaceConfig = {}): VeniraCorehost {
     },
 
     // Health / Diagnostics
-    // Note: health and explain_error are not yet implemented in CoreHost; use MCP server for these operations.
+    // Note: health is not yet implemented in CoreHost; use MCP server for these operations.
     async health(): Promise<NativeResponse<HealthResult>> {
       return {
         ok: false,
@@ -610,18 +606,6 @@ export function createCorehost(config: WorkspaceConfig = {}): VeniraCorehost {
           retryable: false,
         },
         hint: "Use MCP server for health",
-      };
-    },
-
-    async explainError(args: ExplainErrorArgs): Promise<NativeResponse<ExplainErrorResult>> {
-      return {
-        ok: false,
-        error: {
-          code: "unsupported",
-          message: "explain_error is not available in native adapter; use MCP server",
-          retryable: false,
-        },
-        hint: "Use MCP server for explain_error",
       };
     },
 

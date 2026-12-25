@@ -1,5 +1,4 @@
 import { envFlag } from "../lib/env.js";
-import { explainErrorText } from "../lib/diagnostics.js";
 import { detectAllHarnesses, installSelf, type HarnessName, type InstallResult } from "../lib/self-install.js";
 import { buildEnvelope, errorEnvelope, newRequestId, toolResult } from "../lib/output.js";
 import type { RustResponse, ToolResult } from "../lib/output.js";
@@ -45,44 +44,6 @@ export function createWorkflowRunners({ runOne }: WorkflowRunnerDeps) {
       if (key !== "action" && value !== undefined) payload[key] = value;
     }
     return runOne(operation, payload);
-  }
-
-  async function runExplainError(args: Args): Promise<ToolResult> {
-    const started = performance.now();
-    const requestId = newRequestId();
-    const errorText = typeof args.error_text === "string" ? args.error_text : "";
-    const logTail = typeof args.log_tail === "string" ? args.log_tail : "";
-    if (!errorText.trim() && !logTail.trim()) {
-      const elapsedMs = performance.now() - started;
-      return toolResult(
-        errorEnvelope(
-          "explain_error",
-          new Error(
-            "[invalid_request] Pass error_text (the error block) or log_tail (the last lines of output). " +
-              "Hint: ci_logs and shell_status already return a tail.",
-          ),
-          { requestId, elapsedMs },
-        ),
-        true,
-      );
-    }
-    const result = explainErrorText({ error_text: errorText, log_tail: logTail });
-    const language =
-      result.language ?? (typeof args.language === "string" && args.language.trim() ? args.language.trim() : null);
-    const response: RustResponse = {
-      status: "completed",
-      result: { kind: "explain_error", data: { ...result, language } },
-      ...(result.matched
-        ? {}
-        : {
-            hint:
-              "No known signature matched. Hint: read the failing file:line with read_file, then narrow the loop " +
-              "(one test / one command) before changing code.",
-          }),
-    };
-    const elapsedMs = performance.now() - started;
-    recordMetric("explain_error", elapsedMs, true);
-    return toolResult(buildEnvelope("explain_error", response, { requestId, elapsedMs, cached: false }));
   }
 
   async function runDetectHarnesses(_args: Args): Promise<ToolResult> {
@@ -150,5 +111,5 @@ export function createWorkflowRunners({ runOne }: WorkflowRunnerDeps) {
     return toolResult(buildEnvelope("install_self", response, { requestId, elapsedMs, cached: false }));
   }
 
-  return { runSnapshot, runExplainError, runDetectHarnesses, runInstallSelf };
+  return { runSnapshot, runDetectHarnesses, runInstallSelf };
 }

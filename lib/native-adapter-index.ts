@@ -74,8 +74,6 @@ export type {
   GithubConnectPollResult,
   GithubConnectStatusResult,
   HealthResult,
-  ExplainErrorArgs,
-  ExplainErrorResult,
   TraceStatusArgs,
   TraceStatusResult,
   ScopeOpenArgs,

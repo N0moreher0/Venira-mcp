@@ -10,8 +10,7 @@ import { effectiveToolMode } from "../lib/workspace.js";
  *   `default` - the **full sandbox coding toolset** (reading, writing, editing,
  *               searching, code intelligence, diagnostics, snapshots, config,
  *               **shell execution, JS execution**); only excludes the CI/CD
- *               shipping surface (PR/CI tools) plus the two diagnostics-planning
- *               tools, which are expert-only.
+ *               shipping surface (PR/CI tools) which is expert-only.
  *   `core`    - the small-model / restricted-context preset. Like `minimal`
  *               it is an **allowlist** (`CORE_TOOLS`): only the must-have
  *               tools are advertised (shell, execute_js, read, search, list, recent_files,
@@ -51,9 +50,6 @@ const SHIPPING_EXCLUDES = [
   "pr_list",
   "pr_close",
   "pr_reopen",
-  // Diagnostics: the envelope already carries hint + next_actions, which is enough
-  // for the common case. explain_error costs schema tokens, so it is expert-only.
-  "explain_error",
 ];
 
 /**

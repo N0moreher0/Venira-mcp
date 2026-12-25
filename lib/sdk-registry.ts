@@ -122,8 +122,8 @@ export const SDK_API_CORE: readonly SdkApiEntry[] = [
   },
   {
     name: "git",
-    signature: 'git(action: "status" | "diff" | "log" | "branch" | "commit" | "stash" | "push", args?: GitOpts): Promise<Env>',
-    doc: "Local git; branch/stash use args.sub; commit needs args.message; reason goes in args.reason.",
+    signature: 'git(action: "status" | "diff" | "log" | "branch" | "commit" | "stash" | "push" | "fetch" | "pull" | "show" | "restore", args?: GitOpts): Promise<Env>',
+    doc: "Local git; branch/stash use args.sub; commit needs args.message; pull is ff-only; restore needs args.paths.",
   },
   {
     name: "memory",
@@ -219,6 +219,7 @@ export const SDK_HELP_GROUPS: readonly { topic: string; title: string; entries: 
     entries: [
       { name: "health", signature: 'raw("health", { include_audit?, sections? })', doc: "Server/capability/cache/shell state + warnings." },
       { name: "trace_status", signature: 'raw("trace_status", { limit? })', doc: "Recent in-memory operation traces." },
+      { name: "cache_clear", signature: 'raw("cache_clear", { type? })', doc: "Drop server caches after files changed outside Venira." },
     ],
   },
 ];

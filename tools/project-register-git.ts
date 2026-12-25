@@ -16,6 +16,9 @@ import { config, flag01, reason_ } from "./project-schema.js";
 //   git action=commit {message, paths?, allow_empty?, amend?}
 //   git action=stash  {sub?, selector?, paths?, message?, include_untracked?}  sub: push|list|apply|pop|drop|show
 //   git action=push   {remote?, ref?, set_upstream?, tags?, dry_run?}
+//   git action=fetch|pull {remote?}   pull is --ff-only
+//   git action=show    {ref?, include_patch?, max_bytes?}
+//   git action=restore {paths, staged?}
 //
 // push: ONE local branch to a configured remote NAME (never a URL); no force, no
 // branch deletion (use shell_run, which asks approval); credentials come from the
@@ -71,11 +74,11 @@ export function registerGitTools(server: McpServer, deps: GitToolsDeps): void {
       }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }),
       inputSchema: {
         action: z
-          .enum(["status", "diff", "log", "branch", "commit", "stash", "push"])
+          .enum(["status", "diff", "log", "branch", "commit", "stash", "push", "fetch", "pull", "show", "restore"])
           .default("status")
-          .describe("Which git operation to run: status | diff | log | branch | commit | stash | push."),
+          .describe("pull is ff-only; show takes ref; restore takes paths and discards edits unless staged=true."),
         // shared options
-        paths: paths_.describe("Optional workspace-relative paths. status/diff/log/stash: limits what the command looks at. commit: paths to stage first (git add); omit to commit the already-staged set. Not used by action=branch."),
+        paths: paths_.describe("Workspace-relative paths. status/diff/log/stash: filter. commit: stage first (omit = staged set). restore: files."),
         reason: reason_,
         // diff
         staged: flag01.optional().describe("action=diff: true compares the index to HEAD (git diff --cached); false compares worktree to HEAD/index."),

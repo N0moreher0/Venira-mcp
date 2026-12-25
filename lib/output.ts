@@ -137,7 +137,7 @@ function inferHint(kind: string, data: unknown): string | undefined {
     return `Command timed out${typeof data.exit_code === "number" ? ` (exit_code ${data.exit_code})` : ""}. Read stderr, adjust the timeout or command, then rerun.`;
   }
   if (kind === "shell_run" && typeof data.exit_code === "number" && data.exit_code !== 0) {
-    return `Command failed (exit_code ${data.exit_code}). Read stderr, fix, rerun; explain_error can diagnose it.`;
+    return `Command failed (exit_code ${data.exit_code}). Read stderr, fix, rerun.`;
   }
   if (kind === "shell_run" && data.running === false && data.exit_code == null) {
     return "Command stopped without an exit code. Check health and the run's stderr before retrying.";
@@ -562,7 +562,7 @@ export type Failure = {
 const RETRYABLE = new Set(["io_error", "capability_expired", "host_timeout", "host_unavailable"]);
 
 const GENERIC_HINT =
-  "Unknown error code. Read error.message, fix what it names, retry once; else explain_error.";
+  "Unknown error code. Read error.message, fix what it names, retry once.";
 
 function classify(raw: string): string {
   if (/outside (the )?workspace/i.test(raw)) return "path_escape";

@@ -203,8 +203,6 @@ export async function runShellEnvAudit(
     !defaultList.tools.some((t) => t.name === "ci_wait") &&
       !defaultList.tools.some((t) => t.name === "ci_control") &&
       !defaultList.tools.some((t) => t.name === "pr_create") &&
-      // explain_error is expert-only (the envelope already carries hint + next_actions).
-      !defaultList.tools.some((t) => t.name === "explain_error") &&
       defaultList.tools.some((t) => t.name === "delete_path") &&
       defaultList.tools.some((t) => t.name === "shell_run") &&
       defaultList.tools.some((t) => t.name === "execute_js") &&

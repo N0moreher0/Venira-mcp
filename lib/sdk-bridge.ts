@@ -63,6 +63,11 @@ export const SDK_BRIDGE_OPS: ReadonlySet<string> = new Set([
   "git_commit",
   "git_stash",
   "git_push",
+  "git_fetch",
+  "git_pull",
+  "git_show",
+  "git_restore",
+  "cache_clear",
   "memory",
   // advanced groups (venira.help lists the signatures; same policy + audit)
   "pr_create",

@@ -202,7 +202,6 @@ export async function runCore($h: Harness) {
     "ci_control",
     "dependency_graph",
     "secret",
-    "explain_error",
   ];
   check(
     "tool_new_surface_present",

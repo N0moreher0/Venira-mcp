@@ -25,3 +25,4 @@
 - First drag missed only because the user was using the mouse and moved the window mid-test; user decided no extra guard is needed (the Studio bridge UI input API is enough).
 - Still untested: 150% DPI.
 - switch_workspace added to minimal mode (4 tools, budget 14166); verify 546 passed. plan_read_batch was already removed in 7.0.0.
+- Removed explain_error (expert 42 tools); git gained fetch/pull(ff-only)/show/restore (lib/corehost-git-sync.ts); cache_clear callable via venira.raw. build, check:docs, test:git-local, test:minimal-mode, verify (533) passed.

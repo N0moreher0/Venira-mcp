@@ -65,7 +65,7 @@ function sameDirectory(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
-async function resolveWorkspaceRepo(root: string): Promise<string> {
+export async function resolveWorkspaceRepo(root: string): Promise<string> {
   const result = await runGit(["rev-parse", "--show-toplevel"], root, { maxBuffer: 64 * 1024 });
   if (result.exitCode !== 0) {
     throw new Error("[invalid_request] The workspace is not a git repository. Hint: clone one, run `git init`, or switch the workspace to the repository root.");
@@ -631,7 +631,7 @@ const PUSH_TIMEOUT_MS = 120_000;
 const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 /** Strip credentials from URLs (https://user:token@host) before text reaches the agent. */
-const redactUrls = (text: string): string => text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@");
+export const redactUrls = (text: string): string => text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@");
 
 type PushStatus = "pushed" | "new" | "forced" | "deleted" | "up_to_date" | "rejected";
 type PushUpdate = { flag: string; ref: string; status: PushStatus; summary: string };

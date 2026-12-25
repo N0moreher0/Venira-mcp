@@ -1,15 +1,15 @@
 {
   "expert": {
-    "tool_count": 43,
-    "total_bytes": 71128
+    "tool_count": 42,
+    "total_bytes": 69993
   },
   "default": {
     "tool_count": 31,
-    "total_bytes": 53203
+    "total_bytes": 53193
   },
   "minimal": {
     "tool_count": 4,
-    "total_bytes": 14166
+    "total_bytes": 14229
   },
   "tools": {
     "apply_patch": 1886,
@@ -26,7 +26,6 @@
     "diff_files": 969,
     "edit_file": 2991,
     "execute_js": 1589,
-    "explain_error": 1125,
     "get_file_info": 937,
     "git": 7189,
     "github_connect": 1243,

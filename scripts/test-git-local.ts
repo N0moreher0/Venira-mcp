@@ -40,6 +40,8 @@ const {
   parsePushPorcelain,
 } = (await import(pathToFileURL(path.join(repoRoot, "lib", "corehost-git.ts")).href)) as typeof import("../lib/corehost-git.js");
 
+const { opGitFetch, opGitPull, opGitShow, opGitRestore } = (await import(pathToFileURL(path.join(repoRoot, "lib", "corehost-git-sync.ts")).href)) as typeof import("../lib/corehost-git-sync.js");
+
 const root = path.join(tempDir, "repo");
 fs.mkdirSync(root, { recursive: true });
 const at = (rel: string) => path.join(root, rel);
@@ -309,6 +311,31 @@ try {
     const updates = parsePushPorcelain("To https://user:tok@host/x.git\n*\trefs/heads/a:refs/heads/a\t[new branch]\n \trefs/heads/b:refs/heads/b\t1..2\n!\trefs/heads/c:refs/heads/c\t[rejected] (fetch first)\n=\trefs/heads/d:refs/heads/d\t[up to date]\nDone\n");
     assert.deepEqual(updates.map((u) => u.status), ["new", "pushed", "rejected", "up_to_date"]);
     assert.equal(updates[2].summary, "[rejected] (fetch first)");
+  });
+
+  await check("fetch, ff-only pull, show and restore", async () => {
+    git(["checkout", "-q", "main"]);
+    write("sync.txt", "one\n");
+    git(["add", "sync.txt"]);
+    git(["commit", "-q", "-m", "add sync"]);
+    git(["push", "-q", "origin", "main"]);
+    const tip = git(["rev-parse", "HEAD"]).trim();
+    git(["reset", "-q", "--hard", "HEAD~1"]);
+    assert.equal(data(await opGitFetch({}, root)).behind, 1);
+    const pulled = data(await opGitPull({}, root));
+    assert.equal(pulled.updated, true);
+    assert.equal(pulled.after, tip);
+    const shown = data(await opGitShow({ include_patch: 1 }, root));
+    assert.equal(shown.sha, tip);
+    assert.match(String(shown.patch), /\+one/);
+    write("sync.txt", "two\n");
+    git(["add", "sync.txt"]);
+    await opGitRestore({ paths: ["sync.txt"], staged: 1 }, root);
+    assert.equal(read("sync.txt"), "two\n");
+    await opGitRestore({ paths: ["sync.txt"] }, root);
+    assert.equal(read("sync.txt").trim(), "one");
+    await assert.rejects(() => opGitRestore({ paths: ["."] }, root), /^Error: \[invalid_request\]/);
+    await assert.rejects(() => opGitRestore({}, root), /^Error: \[invalid_request\]/);
   });
 
   await check("paths outside the workspace are refused for git_status diff log", async () => {

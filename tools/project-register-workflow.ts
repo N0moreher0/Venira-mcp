@@ -5,8 +5,7 @@ import type { Args } from "./project-cache.js";
 import { setupToolsEnabled } from "../lib/env.js";
 import { config, flag01, reason_ } from "./project-schema.js";
 
-// Self-install (detect_harnesses, install_self), diagnostics (explain_error)
-// and checkpoint (snapshot) tool registrations. Extracted from registerProjectTools in
+// Self-install (detect_harnesses, install_self), and checkpoint (snapshot) tool registrations. Extracted from registerProjectTools in
 // tools/project.ts (roadmap item 6, step 5n). Schemas, descriptions and registration order are unchanged;
 // the handlers stay in project.ts and arrive through WorkflowToolsDeps.
 
@@ -15,12 +14,11 @@ type Handler = (args: Args) => Promise<ToolResult>;
 export type WorkflowToolsDeps = {
   runDetectHarnesses: Handler;
   runInstallSelf: Handler;
-  runExplainError: Handler;
   runSnapshot: Handler;
 };
 
 export function registerWorkflowTools(server: McpServer, deps: WorkflowToolsDeps): void {
-  const { runDetectHarnesses, runInstallSelf, runExplainError, runSnapshot } = deps;
+  const { runDetectHarnesses, runInstallSelf, runSnapshot } = deps;
   // -------------------------------------------------------------------------
   // P2.5: Self-install (detect harnesses + install venira MCP config)
   // -------------------------------------------------------------------------
@@ -72,43 +70,6 @@ export function registerWorkflowTools(server: McpServer, deps: WorkflowToolsDeps
     (args) => runInstallSelf(args as Args),
   );
   }
-
-  // -------------------------------------------------------------------------
-  // Diagnostics (deterministic, no model call)
-  // -------------------------------------------------------------------------
-
-  server.registerTool(
-    "explain_error",
-    {
-      ...config(
-        "Explain an error",
-        {
-          speed_profile: "pure local rules, < 1 ms; no network and no model call.",
-          batch_safe: true,
-        },
-        { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-      ),
-      inputSchema: {
-        error_text: z
-          .string()
-          .max(32 * 1024)
-          .optional()
-          .describe("The error block (stderr, exception, compiler output). One of error_text/log_tail is required."),
-        log_tail: z
-          .string()
-          .max(32 * 1024)
-          .optional()
-          .describe("Tail of the failing output (e.g. ci_logs / shell_status text). One of error_text/log_tail is required."),
-
-        language: z
-          .string()
-          .max(40)
-          .optional()
-          .describe("Optional language hint (typescript|python|rust|go|...) when the text does not show a file extension."),
-      },
-    },
-    (args) => runExplainError(args as Args),
-  );
 
   // -------------------------------------------------------------------------
   // Checkpoints: snapshot + rollback without git

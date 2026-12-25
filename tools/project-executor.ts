@@ -26,7 +26,7 @@ const MUTATING = new Set(["write_file", "edit_file", "delete_path", "apply_patch
 const PAIR_MUTATING = new Set(["move_path", "copy_path"]);
 /** Worktree-wide mutations with no single path in args. */
 const isGitWorktreeMutation = (operation: string, args: Args): boolean => {
-  if (operation === "git_commit") return true;
+  if (operation === "git_commit" || operation === "git_pull" || operation === "git_restore") return true;
   const rawAction = typeof args.action === "string" ? args.action.trim().toLowerCase() : undefined;
   if (operation === "git_branch") return !["list", "current"].includes(rawAction ?? "list");
   if (operation === "git_stash") return !["list", "show"].includes(rawAction ?? "list");

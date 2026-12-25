@@ -22,7 +22,7 @@ Clients may prefix tool names (`mcp__venira__read_file`). The bare name is the s
 - `minimal` (4 tools): `execute_js`, `shell_status`, `screen_inspect`, `switch_workspace`. Everything else goes through the JS SDK.
 - `core` (18 tools, for small models): `shell_run`, `shell_status`, `shell_cancel`, `execute_js`, `read_file`, `search`, `list_files`, `recent_files`, `outline_symbol`, `edit_file`, `write_file`, `delete_path`, `create`, `move_path`, `snapshot`, `git`, `memory`, `switch_workspace`.
 - `default` (33 tools): core plus `get_file_info`, `copy_path`, `apply_patch`, `diff_files`, `symbol_references`, `dependency_graph`, `shell_cancel_session`, `health`, `cache_clear`, `trace_status`, `read_audit`, `secret`, `github_connect`, `screen_inspect`, `screen_act`.
-- `expert` (43 tools): default plus `explain_error`, `pr_create`, `pr_comment`, `pr_merge`, `pr_list`, `pr_close`, `pr_reopen`, `ci_status`, `ci_trigger`, `ci_logs`, `ci_wait`, `ci_control`.
+- `expert` (42 tools): default plus `pr_create`, `pr_comment`, `pr_merge`, `pr_list`, `pr_close`, `pr_reopen`, `ci_status`, `ci_trigger`, `ci_logs`, `ci_wait`, `ci_control`.
 
 `execute_js` is hidden when `VENIRA_JS_EXEC_MODE=off` (the plugin default). `detect_harnesses` and `install_self` appear only with `VENIRA_SETUP_TOOLS=1`; use them only when asked to install or configure Venira.
 
@@ -34,9 +34,9 @@ Clients may prefix tool names (`mcp__venira__read_file`). The bare name is the s
 | Read | `read_file(relative_path,start_line,end_line,ranges[])` or `requests[]` (max 8 files), `outline_symbol`, `symbol_references(symbol_name,scope)`, `dependency_graph(kind,relative_path,depth)`, `diff_files(relative_path_a,relative_path_b)` |
 | Edit | `edit_file`, `write_file(mode=create\|overwrite\|append)`, `apply_patch(patch,dry_run)`, `create` (folder), `move_path(from,to)`, `copy_path(from,to)`, `delete_path(relative_path,recursive)` |
 | Run | `shell_run(command,shell,relative_cwd,background,timeout_s,secret_env)`, `shell_status(run_id,wait_seconds)`, `shell_cancel(run_id,kill_key)`, `shell_cancel_session`, `execute_js(code,argv,timeout_s)` |
-| Safety and git | `snapshot(action=create\|list\|restore\|delete\|mirror)`, `git(action=status\|diff\|log\|branch\|commit\|stash\|push)`, `memory(action=read\|write)`, `switch_workspace(root)` |
+| Safety and git | `snapshot(action=create\|list\|restore\|delete\|mirror)`, `git(action=status\|diff\|log\|branch\|commit\|stash\|push\|fetch\|pull\|show\|restore)`, `memory(action=read\|write)`, `switch_workspace(root)` |
 | Ship | `pr_*`, `ci_*`, `github_connect(action=start\|poll)`, `secret(action=set\|get\|list\|delete)` |
-| Diagnose | `explain_error(error_text\|log_tail)`, `health(sections)`, `cache_clear`, `trace_status`, `read_audit` |
+| Diagnose | `health(sections)`, `cache_clear`, `trace_status`, `read_audit` |
 | Screen | `screen_inspect`, `screen_act` |
 
 ## execute_js (batch many operations in one call)
@@ -97,7 +97,7 @@ Print a short summary, not whole files. The snippet defaults to a 30 s limit: ra
 ## Debugging builds and CI
 
 1. Get evidence: reproduce with `shell_run`, or `ci_status` then `ci_logs` on the failing job.
-2. `explain_error` gives a hypothesis; confirm it in the code. Separate code bugs, flaky/environment problems and dependency drift.
+2. Read the failing step and confirm the cause in the code. Separate code bugs, flaky/environment problems and dependency drift.
 3. Fix, rerun the exact failing command, push if asked, `ci_wait` (`terminal=false` means call again).
 4. `ci_control retry_failed` only for confirmed flaky jobs, with a reason.
 

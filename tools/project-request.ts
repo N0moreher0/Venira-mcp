@@ -22,6 +22,8 @@ const REASON_REQUIRED_OPS = new Set([
   "git_branch",
   "git_stash",
   "git_push",
+  "git_pull",
+  "git_restore",
   "snapshot_create",
   "snapshot_restore",
   "snapshot_delete",
@@ -123,6 +125,7 @@ export function requestTimeout(operation: string, args: Args): number {
   }
   if (operation === "snapshot_create" || operation === "snapshot_restore" || operation === "snapshot_mirror") return 120_000;
   if (operation === "ci_logs") return 90_000;
+  if (operation === "git_fetch" || operation === "git_pull") return 130_000;
   if (operation === "ci_wait") {
     const wait = Number(args.timeout_s ?? 45) * 1000;
     const bounded = Math.min(110_000, Math.max(1_000, Number.isFinite(wait) ? wait : 45_000));

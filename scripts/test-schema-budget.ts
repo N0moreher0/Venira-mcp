@@ -107,7 +107,6 @@ codeintel.registerCodeIntelTools(fakeServer, {
 workflow.registerWorkflowTools(fakeServer, {
   runDetectHarnesses: dummy,
   runInstallSelf: dummy,
-  runExplainError: dummy,
   runSnapshot: dummy,
 });
 git.registerGitTools(fakeServer, { runOne: dummy });
