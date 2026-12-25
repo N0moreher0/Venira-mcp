@@ -24,3 +24,4 @@
 - Drag on X gizmo moved Cube -4 -> -2 (console Grab Cube +2.00); wheel works (viewport wheel = camera speed label, not zoom). Drag undone with ctrl+z.
 - First drag missed only because the user was using the mouse and moved the window mid-test; user decided no extra guard is needed (the Studio bridge UI input API is enough).
 - Still untested: 150% DPI.
+- switch_workspace added to minimal mode (4 tools, budget 14166); verify 546 passed. plan_read_batch was already removed in 7.0.0.

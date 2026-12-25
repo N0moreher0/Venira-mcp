@@ -76,15 +76,15 @@ await check("the canonical mode list carries minimal", () => {
 });
 
 // ---- the allowlist ----
-await check("minimal mode: keeps execute_js + shell_status + screen_inspect and blocks every other tool", () => {
-  assert.deepEqual([...toolMode.MINIMAL_TOOLS].sort(), ["execute_js", "screen_inspect", "shell_status"]);
-  for (const name of ["execute_js", "shell_status", "screen_inspect"]) {
+await check("minimal mode: keeps execute_js + shell_status + screen_inspect + switch_workspace and blocks every other tool", () => {
+  assert.deepEqual([...toolMode.MINIMAL_TOOLS].sort(), ["execute_js", "screen_inspect", "shell_status", "switch_workspace"]);
+  for (const name of ["execute_js", "shell_status", "screen_inspect", "switch_workspace"]) {
     assert.equal(toolMode.modeBlocksTool("minimal", name, false), false, `${name} must stay in minimal`);
   }
   for (const name of [
     "shell_run", "shell_cancel", "shell_cancel_session", "read_file", "write_file", "edit_file",
     "search", "list_files", "recent_files", "outline_symbol", "symbol_references", "snapshot",
-    "git", "memory", "switch_workspace", "delete_path", "create", "move_path", "copy_path",
+    "git", "memory", "delete_path", "create", "move_path", "copy_path",
     "get_file_info", "apply_patch", "secret", "dependency_graph", "change_impact", "diff_files",
     "ci_status", "ci_wait", "pr_create", "health", "trace_status", "read_audit",
     "explain_error", "screen_act",

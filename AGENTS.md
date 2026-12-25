@@ -162,7 +162,7 @@ Clients may prefix tool names (`mcp__venira__read_file`). The bare name is the s
 
 `tools/list` depends on `VENIRA_TOOL_MODE`. Never call a tool that is not listed and never guess its arguments.
 
-- `minimal` (3 tools): `execute_js`, `shell_status`, `screen_inspect`. Everything else goes through the JS SDK.
+- `minimal` (4 tools): `execute_js`, `shell_status`, `screen_inspect`, `switch_workspace`. Everything else goes through the JS SDK.
 - `core` (18 tools, for small models): `shell_run`, `shell_status`, `shell_cancel`, `execute_js`, `read_file`, `search`, `list_files`, `recent_files`, `outline_symbol`, `edit_file`, `write_file`, `delete_path`, `create`, `move_path`, `snapshot`, `git`, `memory`, `switch_workspace`.
 - `default` (33 tools): core plus `get_file_info`, `copy_path`, `apply_patch`, `diff_files`, `symbol_references`, `dependency_graph`, `shell_cancel_session`, `health`, `cache_clear`, `trace_status`, `read_audit`, `secret`, `github_connect`, `screen_inspect`, `screen_act`.
 - `expert` (43 tools): default plus `explain_error`, `pr_create`, `pr_comment`, `pr_merge`, `pr_list`, `pr_close`, `pr_reopen`, `ci_status`, `ci_trigger`, `ci_logs`, `ci_wait`, `ci_control`.

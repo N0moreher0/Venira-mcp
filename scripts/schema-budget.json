@@ -8,8 +8,8 @@
     "total_bytes": 53203
   },
   "minimal": {
-    "tool_count": 3,
-    "total_bytes": 12913
+    "tool_count": 4,
+    "total_bytes": 14166
   },
   "tools": {
     "apply_patch": 1886,

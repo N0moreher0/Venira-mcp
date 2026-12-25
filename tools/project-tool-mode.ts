@@ -109,8 +109,11 @@ export const CORE_TOOLS: readonly string[] = [
  * receives the marked-up screenshot as a real MCP image block (the JS SDK path
  * `raw("screen_inspect")` returns the JSON map only, `image_included: false`).
  * `screen_act` stays behind `raw("screen_act")`; its big action schema is not worth the budget.
+ *
+ * `switch_workspace` is a real tool because the SDK bridge refuses re-rooting from
+ * a snippet; the security profile still limits where it may go.
  */
-export const MINIMAL_TOOLS: readonly string[] = ["execute_js", "shell_status", "screen_inspect"];
+export const MINIMAL_TOOLS: readonly string[] = ["execute_js", "shell_status", "screen_inspect", "switch_workspace"];
 
 /** Exclusion lists for the modes that are defined by what they leave out. `core` and `minimal` are allowlists. */
 export const TOOL_MODE_EXCLUDES: Record<Exclude<ToolMode, "core" | "minimal">, string[]> = {

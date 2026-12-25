@@ -4,6 +4,7 @@ Release notes for venira-mcp. The npm package omits this file.
 
 ## Unreleased
 
+- `switch_workspace` is now listed in `minimal` mode (4 tools). Snippets still cannot re-root; the security profile still limits the target.
 - `screen_act` routes to a Sindra Studio window started with `--automation-bridge` (Windows): no real mouse or keyboard. `screen_inspect` of that window captures through the bridge (works while covered); element ids are checked by comparing the element's pixels.
 
 ## 7.0.0 - 2026-12-24
