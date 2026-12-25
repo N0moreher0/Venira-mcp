@@ -16,3 +16,4 @@
 ## 2026-12-25: Studio automation bridge B2 (part 1 done)
 - tools/screen-bridge.ts + scripts/test-screen-bridge.ts (fake pipe). Not routed yet.
 - Remaining: route in interactWithUI; worker must return pid/client origin and check GetNamedPipeServerProcessId; guard/stale checks; then B3 capture via shot. Spec lives in G:\\sindra docs/design/STUDIO_AUTOMATION_BRIDGE_SPEC.md.
+- B2 routed and live-checked (ctrl+p, type, enter added a cube). Next B3: capture via bridge shot, element ids, covered-window and 150% DPI manual check.

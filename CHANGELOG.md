@@ -2,6 +2,10 @@
 
 Release notes for venira-mcp. The npm package omits this file.
 
+## Unreleased
+
+- `screen_act` routes to a Sindra Studio window started with `--automation-bridge` (Windows): no real mouse or keyboard. Element ids are not supported on this path yet.
+
 ## 7.0.0 - 2026-12-24
 
 ### Breaking changes

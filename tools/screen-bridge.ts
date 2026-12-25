@@ -1,5 +1,5 @@
 // Client for the Sindra Studio automation bridge: one text command per line over a named pipe.
-// Spec: Sindra docs/design/STUDIO_AUTOMATION_BRIDGE_SPEC.md. Not yet routed from screenshot.ts.
+// Spec: Sindra docs/design/STUDIO_AUTOMATION_BRIDGE_SPEC.md. Routed from interactWithUI in screenshot.ts.
 import net from "node:net";
 import { canonicalKey, type ActionCommand } from "./screenshot.js";
 
