@@ -26,3 +26,4 @@
 - Still untested: 150% DPI.
 - switch_workspace added to minimal mode (4 tools, budget 14166); verify 546 passed. plan_read_batch was already removed in 7.0.0.
 - Removed explain_error (expert 42 tools); git gained fetch/pull(ff-only)/show/restore (lib/corehost-git-sync.ts); cache_clear callable via venira.raw. build, check:docs, test:git-local, test:minimal-mode, verify (533) passed.
+- Skills repo checked after explain_error removal: no explain_error/plan_read_batch references; README now says venira.raw("cache_clear").
