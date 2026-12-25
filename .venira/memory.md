@@ -22,5 +22,5 @@
 ## 2026-12-25: Studio bridge live check (release, DPI 125%, Studio covered)
 - npm run build + npm run verify: 546 passed.
 - Drag on X gizmo moved Cube -4 -> -2 (console Grab Cube +2.00); wheel works (viewport wheel = camera speed label, not zoom). Drag undone with ctrl+z.
-- Finding: raw x,y actions are not guarded when the window moves after the snapshot (stale check covers element ids only); a drag landed in empty space. Not fixed.
+- First drag missed only because the user was using the mouse and moved the window mid-test; user decided no extra guard is needed (the Studio bridge UI input API is enough).
 - Still untested: 150% DPI.
