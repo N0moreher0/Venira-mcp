@@ -1,6 +1,8 @@
 // Client for the Sindra Studio automation bridge: one text command per line over a named pipe.
 // Spec: Sindra docs/design/STUDIO_AUTOMATION_BRIDGE_SPEC.md. Routed from interactWithUI in screenshot.ts.
+import { readFile, unlink } from "node:fs/promises";
 import net from "node:net";
+import path from "node:path";
 import { canonicalKey, type ActionCommand } from "./screenshot.js";
 
 export type Point = [number, number];
@@ -150,4 +152,19 @@ export function openBridge(path: string, timeoutMs = 12000): Promise<BridgeClien
       }, reject);
     });
   });
+}
+
+let shotSeq = 0;
+/** Asks the app for a frame of its own window (works while covered) and removes the file after reading. */
+export async function takeShot(client: BridgeClient): Promise<Buffer> {
+  const name = "venira-" + process.pid + "-" + ++shotSeq + ".png";
+  const file = path.join(client.hello.shotDir, name);
+  try {
+    await client.send("shot " + name);
+    return await readFile(file);
+  } catch (error) {
+    throw new Error("[screen_bridge_failed] no screenshot: " + (error instanceof Error ? error.message : String(error)));
+  } finally {
+    await unlink(file).catch(() => undefined);
+  }
 }

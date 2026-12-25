@@ -30,7 +30,7 @@ import { StringDecoder } from "node:string_decoder";
 import zlib from "node:zlib";
 import { envFlag } from "../lib/env.js";
 import { externalOcr, externalOcrConfig } from "./ocr-external.js";
-import { bridgeCommands, bridgePipePath, openBridge, type BridgeClient, type BridgeContext } from "./screen-bridge.js";
+import { bridgeCommands, bridgePipePath, openBridge, takeShot, type BridgeClient, type BridgeContext } from "./screen-bridge.js";
 
 // ---------------------------------------------------------------------------
 // Block 1 - types and the module-scope session cache
@@ -108,6 +108,8 @@ export type CaptureOptions = {
   imagePath?: string;
   /** Native window handle (Windows): capture that window directly, even when it is covered or minimized. */
   hwnd?: number;
+  /** Internal: the open bridge of an interaction chain (the app accepts one client at a time). */
+  bridge?: { client: BridgeClient; target: BridgeTarget };
 };
 
 /** One step of an interaction chain. */
@@ -259,7 +261,40 @@ type SnapSnapshot = {
   targetKey: string;
   hwnd?: number;
   elements: Array<{ id: number; label?: string; role?: string; automationId?: string }>;
+  /** Bridged captures only: the frame, so element ids can be checked against a new one. */
+  frame?: { raster: Raster; origin: [number, number] };
 };
+
+/** A frame of the target window through its automation bridge, or null when it offers none. */
+async function bridgeCapture(backend: ScreenBackend, options: CaptureOptions): Promise<CaptureTarget | null> {
+  let bridge = options.bridge;
+  let own: BridgeClient | null = null;
+  if (!bridge) {
+    if (!backend.bridgeTarget || !(options.windowTitle || options.hwnd)) return null;
+    const target = await backend.bridgeTarget({ windowTitle: options.windowTitle, hwnd: options.hwnd });
+    if (!target) return null;
+    own = await openBridge(bridgePipePath(target.pid));
+    if (!own) throw new Error("[screen_bridge_failed] the window's bridge pipe disappeared.");
+    bridge = { client: own, target };
+  }
+  try {
+    const raster = pngDecode(await takeShot(bridge.client));
+    const [offsetX, offsetY] = bridge.target.origin;
+    return { raster, offsetX, offsetY, scaleFactor: 1, source: "window", title: bridge.target.title, hwnd: bridge.target.hwnd };
+  } finally {
+    own?.close();
+  }
+}
+
+/** Percent of an element's box that differs between the captured frame and a new one. */
+export function boxChange(before: Raster, after: Raster, box: [number, number, number, number]): number {
+  if (before.width !== after.width || before.height !== after.height) return 100;
+  const x = clampInt(box[0], 0, before.width - 1);
+  const y = clampInt(box[1], 0, before.height - 1);
+  const w = clampInt(box[2] - x, 1, before.width - x);
+  const h = clampInt(box[3] - y, 1, before.height - y);
+  return thumbDiffPercent(grayThumb(cropRaster(before, x, y, w, h)), grayThumb(cropRaster(after, x, y, w, h)));
+}
 
 /** The cache key of one capture target (the same formula the diff baselines use). */
 export function targetKeyOf(options: { windowTitle?: string; monitorIndex?: number; hwnd?: number }): string {
@@ -2951,7 +2986,10 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
     const backend = getBackend();
     const maxElements = clampInt(options.maxElements ?? DEFAULTS.maxElements, 1, 400);
     let target;
-    if (options.imagePath) {
+    const bridged = options.imagePath ? null : await bridgeCapture(backend, options);
+    if (bridged) {
+      target = bridged;
+    } else if (options.imagePath) {
       const raster = await decodeLocalImage(options.imagePath);
       target = {
         raster,
@@ -3031,7 +3069,7 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
     const wanted = options.detector ?? "auto";
     let detections: Detection[] = [];
     let detector: DetectorName = "none";
-    if ((wanted === "auto" || wanted === "a11y") && backend.a11y) {
+    if (!bridged && (wanted === "auto" || wanted === "a11y") && backend.a11y) {
       try {
         const raw = await backend.a11y(target, A11Y_BUDGET_MS, maxElements * 4);
         const local = raw.map((d) => ({ ...d, box: [d.box[0] - regionX, d.box[1] - regionY, d.box[2] - regionX, d.box[3] - regionY] as Box }));
@@ -3091,6 +3129,7 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
       snapId,
       targetKey: snapKey,
       hwnd: target.hwnd,
+      frame: bridged ? { raster: bridged.raster, origin: [bridged.offsetX, bridged.offsetY] } : undefined,
       elements: elements.map((e) => ({ id: e.id, label: e.label, role: e.role, automationId: e.automationId })),
     });
     while (sessionState.snaps.size > 8) {
@@ -3377,7 +3416,7 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
     if (target) {
       const client = await openBridge(bridgePipePath(target.pid));
       if (!client) return fail("[screen_bridge_failed] the window's bridge pipe disappeared.");
-      const ctx: BridgeContext = { origin: target.origin, size: target.size, cursor: null, elementPoint: () => [0, 0] };
+      const ctx: BridgeContext = { origin: target.origin, size: target.size, cursor: null, elementPoint: (id) => pointFor(id, undefined, undefined) };
       bridge = { client, ctx, target };
       if (client.hello.size[0] !== target.size[0] || client.hello.size[1] !== target.size[1]) {
         return fail("[screen_bridge_failed] the window size changed; inspect the screen again.");
@@ -3410,6 +3449,7 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
           lastScan = await inspectScreenUI({
             windowTitle: options.windowTitle,
             monitorIndex: options.monitorIndex,
+            bridge: bridge ?? undefined,
             maxElements: 400,
             noImage: true,
             diffElements: false,
@@ -3451,8 +3491,20 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
       }
       if (bridge) {
         const ids = [(action as { elementId?: number }).elementId, (action as { toElementId?: number }).toElementId];
-        // A GPU window exposes no controls to re-check, so element ids wait for the bridge capture (B3).
-        if (ids.some((id) => id !== undefined)) return fail("[screen_bridge_failed] element ids are not supported on the bridge yet; give x and y.");
+        // A GPU window exposes no controls to probe: compare each element's box with a new frame instead.
+        if (ids.some((id) => id !== undefined)) {
+          const frame = resolveSnapshot(options.snapId)?.frame;
+          const now = pngDecode(await takeShot(bridge.client));
+          for (const id of ids) {
+            if (id === undefined) continue;
+            const el = sessionState.lastElements.get(id);
+            if (!el || !frame) return fail("[screen_stale_element] element " + id + " has no bridge capture to check against; inspect the window again.");
+            const [ox, oy] = frame.origin;
+            if (boxChange(frame.raster, now, [el.box[0] - ox, el.box[1] - oy, el.box[2] - ox, el.box[3] - oy]) > 15) {
+              return fail("[screen_stale_element] element " + id + " looks different now; inspect the window again.");
+            }
+          }
+        }
         for (const line of bridgeCommands(action, bridge.ctx)) await bridge.client.send(line);
         reports.push({ type: action.type, detail: "(bridge)" });
         await sleep(120);
@@ -3536,6 +3588,7 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
   } catch (error) {
     return fail(messageOf(error));
   } finally {
+    // The verify capture below opens its own connection.
     bridge?.client.close();
   }
   if (options.verifyAfter === false) {
