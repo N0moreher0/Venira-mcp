@@ -12,3 +12,7 @@
 - SDK contract is registry-driven in lib/sdk-registry.ts; read/edit/shell batch forms and Promise.all chaining are supported.
 - IPC ref state must remain active while any request is pending; settle one request without unrefing the channel for other requests.
 - Keep static import/export snippets in module mode; async IIFE wrapping applies to bridged snippets that contain await without static module syntax.
+
+## 2026-12-25: Studio automation bridge B2 (part 1 done)
+- tools/screen-bridge.ts + scripts/test-screen-bridge.ts (fake pipe). Not routed yet.
+- Remaining: route in interactWithUI; worker must return pid/client origin and check GetNamedPipeServerProcessId; guard/stale checks; then B3 capture via shot. Spec lives in G:\\sindra docs/design/STUDIO_AUTOMATION_BRIDGE_SPEC.md.
