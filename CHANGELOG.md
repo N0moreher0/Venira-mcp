@@ -4,6 +4,8 @@ Release notes for venira-mcp. The npm package omits this file.
 
 ## Unreleased
 
+## 8.0.1 - 2026-12-27
+
 - Fixed MCP tool annotations so clients ask before changes to existing state: `edit_file`, `copy_path` (`overwrite`), `git` (`restore`, `stash`) and `github_connect` (`replace_existing`) are now `destructiveHint: true`; `shell_status` in `minimal` mode, which can cancel a run, is no longer `readOnlyHint: true`.
 
 ## 8.0.0 - 2026-12-25
