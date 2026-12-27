@@ -64,5 +64,8 @@ Desktop.ini
 /opencode.jsonc
 
 .tmp-ocr/
+# Venira handoff note: local only
+/.venira/
+
 # Stray local notes
 /Update-*.txt
