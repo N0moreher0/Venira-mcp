@@ -71,7 +71,7 @@ export function registerGitTools(server: McpServer, deps: GitToolsDeps): void {
       ...config("Local git", {
         speed_profile: "one git call per action; output is parsed and locale-independent.",
         batch_safe: false,
-      }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }),
+      }, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }),
       inputSchema: {
         action: z
           .enum(["status", "diff", "log", "branch", "commit", "stash", "push", "fetch", "pull", "show", "restore"])

@@ -22,6 +22,7 @@
  */
 import "./clean-env.js"; // must stay first: inherited VENIRA_* env would change behavior
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -790,6 +791,21 @@ check("config() carries only machine metadata; the description comes from TOOL_D
   assert.match(read.description ?? "", /Use when:/);
   assert.equal(read._meta?.venira?.use_when, docs.TOOL_DOCS.read_file.use);
   assert.equal(read._meta?.venira?.batch_safe, true, "speed/batch metadata must survive applyToolDocs");
+});
+
+// Clients such as Codex CLI skip their confirmation when destructiveHint is false, so only
+// tools that add without changing existing data may say so. Extend this list deliberately.
+check("annotations: destructiveHint false only on additive tools", () => {
+  const additive = ["ci_trigger", "create", "pr_comment", "pr_create", "pr_reopen", "switch_workspace"];
+  const dir = path.join(repoRoot, "tools");
+  const found = new Set<string>();
+  for (const file of fs.readdirSync(dir).filter((f) => /^project-register-.*\.ts$/.test(f))) {
+    const blocks = fs.readFileSync(path.join(dir, file), "utf8").split("server.registerTool(").slice(1);
+    for (const block of blocks) {
+      if (block.includes("destructiveHint: false")) found.add(/"([a-z_]+)"/.exec(block)![1]!);
+    }
+  }
+  assert.deepEqual([...found].sort(), additive);
 });
 
 console.log(`[test-tool-schema] ${checks} checks passed.`);

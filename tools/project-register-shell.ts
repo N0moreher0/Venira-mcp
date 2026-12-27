@@ -113,13 +113,15 @@ export function registerShellTools(server: McpServer, deps: ShellToolsDeps): voi
       "shell_status",
       {
         ...statusConfig,
+        // action=cancel kills a process here, so this variant is not read-only.
+        annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
         inputSchema: {
           ...statusBase,
           action: z
             .enum(["status", "cancel"])
             .optional()
             .describe(
-              "status (default) reads the run; cancel kills it and needs kill_key. Only in VENIRA_TOOL_MODE=minimal, where shell_cancel is not advertised.",
+              "status (default) reads the run; cancel kills it and needs kill_key. Minimal mode only (no shell_cancel there).",
             ),
           kill_key: z
             .string()

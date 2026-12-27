@@ -345,7 +345,7 @@ export function registerVcsTools(server: McpServer, deps: VcsDeps): void {
             "start returns a short-lived verification code; poll only at the interval GitHub specifies.",
           batch_safe: false,
         },
-        { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+        { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       ),
       inputSchema: {
         action: z.enum(["start", "poll"]).describe("start: begin the device flow (returns verification_uri + user_code). poll: check with pending_id whether the user authorized."),

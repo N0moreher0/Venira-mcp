@@ -130,7 +130,11 @@ await check("getToolMode() reads minimal from the env and the config file (env w
 });
 
 // ---- the merged shell_status ----
-type Registered = { inputSchema?: Record<string, unknown>; handler?: (args: unknown) => unknown };
+type Registered = {
+  inputSchema?: Record<string, unknown>;
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+  handler?: (args: unknown) => unknown;
+};
 const registerShell = (mode: string): { tools: Map<string, Registered>; calls: { op: string; args: unknown }[] } => {
   const tools = new Map<string, Registered>();
   const calls: { op: string; args: unknown }[] = [];
@@ -159,6 +163,9 @@ await check("minimal mode: shell_status carries the merged cancel (action + kill
   const shape = status?.inputSchema ?? {};
   assert.ok("action" in shape, "shell_status must advertise action in minimal");
   assert.ok("kill_key" in shape, "shell_status must advertise kill_key in minimal");
+  // cancel kills a process, so the merged tool must not claim to be read-only.
+  assert.equal(status?.annotations?.readOnlyHint, false);
+  assert.equal(status?.annotations?.destructiveHint, true);
   // The standalone cancel tool is still registered in code, but minimal blocks it.
   assert.equal(toolMode.modeBlocksTool("minimal", "shell_cancel", false), true);
 });

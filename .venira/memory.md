@@ -32,3 +32,8 @@
 - Commits 6175376 (release), 576e9d1 (doctor expects 43 tools). Tag v8.0.0 -> 576e9d1 (first run cancelled before publish). CI and Release green; npm shows 8.0.0.
 - Release checklist: also update scripts/doctor.ts expectedTools when tool count changes (check:docs does not cover it).
 - Still open: Glama/catalog refresh; reinstall the venira-coding-workflow plugin in Claude (installed copy is old).
+
+## 2026-12-27: MCP annotation fix
+- External report: edit_file said destructiveHint:false. Fixed it plus copy_path, git, github_connect, and minimal shell_status (cancel) annotations.
+- test-tool-schema now allowlists tools that may say destructiveHint:false. Not released yet (CHANGELOG Unreleased).
+- minimal schema budget has ~15 B headroom. Full verify takes ~4.5 min: run it in background.

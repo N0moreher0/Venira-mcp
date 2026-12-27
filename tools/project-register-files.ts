@@ -353,7 +353,7 @@ export function registerFileTools(server: McpServer, deps: FileToolsDeps): void 
           speed_profile: "fast; clears the read/list/search cache for the affected path.",
           batch_safe: false,
         },
-        { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+        { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       ),
       // Loose on purpose: the fuzzy options are only advertised when VENIRA_EDIT_FUZZY=1, but a client with a
       // cached tool list may still send them. A plain object would strip them silently; loose lets the handler
@@ -446,7 +446,7 @@ export function registerFileTools(server: McpServer, deps: FileToolsDeps): void 
       ...config("Copy path", {
         speed_profile: "fast for files; directory copies scale with size. Clears the read/list/search cache.",
         batch_safe: false,
-      }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }),
+      }, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }),
       inputSchema: {
         from: path_.describe("Existing workspace path to copy."),
         to: path_.describe("New workspace path: the final name, not a parent directory."),
