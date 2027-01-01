@@ -218,6 +218,15 @@ await check("bridge e2e: shell batch answers one envelope per command, in order"
   assert.ok(r.stdout_tail.includes("2"));
 });
 
+await check("bridge e2e: shell with wait_s passes the hybrid argument through", async () => {
+  const calls: Call[] = [];
+  const r = await runSnippet('await venira.shell("echo hybrid", { wait_s: 2 });', calls);
+  expectOk(r, "shell wait_s");
+  assert.equal(calls[0]?.op, "shell_run");
+  assert.equal(calls[0]?.args.command, "echo hybrid");
+  assert.equal(calls[0]?.args.wait_s, 2, "the wait_s argument must reach the shell_run op");
+});
+
 await check("bridge e2e: concurrent calls stay alive and return separately", async () => {
   const calls: Call[] = [];
   const r = await runSnippet(

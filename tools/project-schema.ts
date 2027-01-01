@@ -37,7 +37,8 @@ export const backgroundFlag = z
   .meta({ type: "boolean" })
   .describe(
     "true = background (default): returns promptly with run_id after spawn. " +
-      "false = foreground: blocks until the command exits (bounded by timeout_s), then returns final stdout/stderr.",
+      "false = foreground: blocks until the command exits (bounded by timeout_s), then returns final stdout/stderr. " +
+      "A separate wait_s argument waits up to N seconds and returns the final output if the command finishes in time.",
   );
 /**
  * `reason` rule (item 16): optional on every tool, audit-logged when provided.

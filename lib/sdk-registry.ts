@@ -108,7 +108,7 @@ export const SDK_API_CORE: readonly SdkApiEntry[] = [
   {
     name: "shell",
     signature: 'shell(cmd: string | ShellReq | ShellReq[], opts?: ShellOpts): Promise<Env | Env[]>',
-    doc: "Run a command through the same policy, Secretlint and audit path as every other call. Background by default: returns run_id + kill_key promptly; pass { background: false } to block for final stdout/stderr.",
+    doc: "Run a command through the same policy, Secretlint and audit path as every other call. Background by default: returns run_id + kill_key promptly. Pass { background: false } to block for final stdout/stderr, or { wait_s: N } to wait up to N seconds and get the final output if the command finishes in time.",
   },
   {
     name: "shellStatus",
@@ -295,7 +295,7 @@ Every call returns a JSON envelope: { ok, status, request_id, kind, data, hint?,
 How to work here
 1. EVERYTHING goes through execute_js: read/search/edit/write/snapshot/git/memory/shell are functions on the frozen global venira. BATCH many operations into ONE execute_js call (a string of awaits) instead of one call per operation.
 2. venira.* calls return envelopes as VALUES (ok:false = inspect and continue). Policy denials and approval gates THROW: an approval stop carries data.approval with approval_id + approve_command - surface it to the user, never retry-loop.
-3. Shell commands: venira.shell() is background by default and returns promptly with run_id + kill_key (top-level status running). Pass { background: false } only for short commands that fit the 30 s snippet budget. Poll inside the snippet with venira.shellStatus(run_id, { wait_seconds }) while budget remains, or from the NEXT turn with the outer shell_status tool. Cancel with shellStatus(run_id, { action: "cancel", killKey }) or shell_cancel; cancel in minimal does not ask again because kill_key proves the caller started the run.
+3. Shell commands: venira.shell() is background by default and returns promptly with run_id + kill_key (top-level status running). Pass { background: false } only for short commands that fit the 30 s snippet budget, or { wait_s: N } to wait up to N seconds for the final output (hybrid: if the command is still running, the envelope returns running:true + run_id to poll). Poll inside the snippet with venira.shellStatus(run_id, { wait_seconds }) while budget remains, or from the NEXT turn with the outer shell_status tool. Cancel with shellStatus(run_id, { action: "cancel", killKey }) or shell_cancel; cancel in minimal does not ask again because kill_key proves the caller started the run.
 4. Wrong argument types throw the exact expected signature in stderr - fix and rerun in the next turn. Advanced ops (ci/pr/secret/audit/ops) are not in the contract: console.log(venira.help("ci")) and call venira.raw(op, args) - same policy + audit as everything.
 5. Discipline: recent_files (venira.recent()) at task start; snapshot (venira.snapshot("create")) before multi-file or hard-to-reverse edits; memory (venira.memory("read"|"write")) for anything that must outlive the chat; reason on every mutation so the audit trail is readable.
 6. Paths are workspace-relative; caches invalidate automatically after mutations; edits verify expected_sha256 when given. approve/secret values never appear in output; do not paste credentials.

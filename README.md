@@ -310,7 +310,7 @@ All tools return the standard envelope (`ok`, `kind`, `data`, `hint`, `elapsed_m
 
 | Tool | Purpose |
 |---|---|
-| `shell_run` | Run a command. Default `background: true` returns promptly with `run_id`/`kill_key`; `background: false` blocks until exit and returns final `stdout/stderr`. `shell`: `powershell` (Windows PowerShell 5.1), `pwsh` (PowerShell 7+), `cmd` or `bash`; omitted → `VENIRA_DEFAULT_SHELL`, else `cmd` on Windows and `$SHELL`/`bash` elsewhere |
+| `shell_run` | Run a command. Default `background: true` returns promptly with `run_id`/`kill_key`; `background: false` blocks until exit and returns final `stdout/stderr`; `wait_s: N` waits up to N seconds and returns the final output if the command finishes in time, otherwise `running: true` + `run_id` to poll. `shell`: `powershell` (Windows PowerShell 5.1), `pwsh` (PowerShell 7+), `cmd` or `bash`; omitted → `VENIRA_DEFAULT_SHELL`, else `cmd` on Windows and `$SHELL`/`bash` elsewhere |
 | `shell_status` | Poll a running command (not queued, not audit-logged) |
 | `shell_cancel` | Kill a running command by `run_id` |
 | `shell_cancel_session` | Kill all shell runs in this session |
@@ -596,7 +596,7 @@ Venira MCP rules:
 2. Read with `read_file` — `relative_path` for a single file, or `requests[]` (max 8) to read several files in one call. Never re-read a file a tool already returned.
 3. Prefer edit_file over write_file; pass `reason` on every mutation.
 4. Snapshot before multi-file or destructive changes.
-5. Shell: default background returns promptly with run_id; poll shell_status until running=false. Short commands whose output you need now: background: false (keep it well below the execute_js/snippet timeout).
+5. Shell: default background returns promptly with run_id; poll shell_status until running=false. Short commands whose output you need now: background: false (keep it well below the execute_js/snippet timeout). Middle-ground: wait_s: N waits up to N seconds and hands back the final output when the command finishes in time.
 6. Do not call execute_js unless the user asked for JS; in `ask` mode it needs per-call approval. Network access is always open in every mode; in `semi-auto` the filesystem is limited to the workspace and the environment is scrubbed, in `auto` the containment is dropped.
 7. On failure, follow the envelope's hint. Treat ok:false + retryable:false as final.
 8. Report only what the tool returned.

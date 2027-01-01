@@ -35,7 +35,8 @@ export function registerShellTools(server: McpServer, deps: ShellToolsDeps): voi
         {
           speed_profile:
             "background=true (default) returns promptly after spawn with run_id; " +
-            "background=false blocks for the whole run (bounded by timeout_s, default 10 min).",
+            "background=false blocks for the whole run (bounded by timeout_s, default 10 min); " +
+            "wait_s=N waits up to N seconds and returns the final output if the command finishes, otherwise running:true + run_id.",
           batch_safe: false,
         },
         { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -45,6 +46,14 @@ export function registerShellTools(server: McpServer, deps: ShellToolsDeps): voi
         command: z.string().describe("Command line to run."),
         relative_cwd: z.string().optional().describe("Working directory inside the workspace (default: workspace root)."),
         background: backgroundFlag.optional(),
+        wait_s: z
+          .number()
+          .min(0)
+          .max(300)
+          .optional()
+          .describe(
+            "Hybrid: wait up to this many seconds for the command to finish. If it finishes, the envelope carries the final output; if not, it returns running:true with run_id to poll. Omit to use the default background/foreground behaviour.",
+          ),
         secret_env: z
           .array(z.string())
           .max(16)

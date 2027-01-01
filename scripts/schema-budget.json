@@ -1,15 +1,15 @@
 {
   "expert": {
     "tool_count": 42,
-    "total_bytes": 71559
+    "total_bytes": 72171
   },
   "default": {
     "tool_count": 31,
-    "total_bytes": 54759
+    "total_bytes": 55371
   },
   "minimal": {
     "tool_count": 4,
-    "total_bytes": 14691
+    "total_bytes": 14790
   },
   "tools": {
     "apply_patch": 1886,
@@ -47,7 +47,7 @@
     "secret": 2103,
     "shell_cancel": 661,
     "shell_cancel_session": 437,
-    "shell_run": 3280,
+    "shell_run": 3892,
     "shell_status": 899,
     "snapshot": 4013,
     "switch_workspace": 1243,

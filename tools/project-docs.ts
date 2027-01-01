@@ -107,10 +107,10 @@ export const TOOL_DOCS: Record<string, ToolDoc> = {
 
   // ---- shell & JS ---------------------------------------------------------
   shell_run: {
-    about: "Run a shell command in the workspace (shell, relative_cwd, timeout_s). Default background: returns promptly with run_id/kill_key; background=false blocks until exit and returns final stdout/stderr.",
-    use: "you build, test, run git or install packages. Use background=false for short commands you need now; keep long jobs in the background and poll shell_status.",
+    about: "Run a shell command in the workspace (shell, relative_cwd, timeout_s, wait_s). Default background: returns promptly with run_id/kill_key; background=false blocks until exit and returns final stdout/stderr; wait_s=N waits up to N seconds and returns the final output if the command finishes in time, otherwise running:true + run_id.",
+    use: "you build, test, run git or install packages. Use background=false for short commands you need now, wait_s:N for a bounded wait, or keep long jobs in the background and poll shell_status.",
     avoid: "you read or edit files (file tools) or run a tiny JS calculation (execute_js).",
-    out: "run_id, kill_key, running, exit_code, timed_out, stdout/stderr (full output when finished, available tail while running/background) plus stdout_tail/stderr_tail aliases. ok=true only means the call ran; status (completed|failed|running|cancelled|unknown) describes the command; a running result adds hint + next_actions. shell_path/shell_kind name the binary that ran it (on Windows bash may be the WSL launcher). approval_required: ask the user to approve, then retry once with approval_id. repeated_failure: the identical invocation already failed; read data.previous.stderr_tail, then change the command or pass retry_failed=true.",
+    out: "run_id, kill_key, running, exit_code, timed_out, wait_s (when set) + hybrid_finished, stdout/stderr (full output when finished, available tail while running/background) plus stdout_tail/stderr_tail aliases. ok=true only means the call ran; status (completed|failed|running|cancelled|unknown) describes the command; a running result adds hint + next_actions. shell_path/shell_kind name the binary that ran it (on Windows bash may be the WSL launcher). approval_required: ask the user to approve, then retry once with approval_id. repeated_failure: the identical invocation already failed; read data.previous.stderr_tail, then change the command or pass retry_failed=true.",
   },
   shell_status: {
     about: "Return the state and output of a shell run. wait_seconds (0-300) waits up to that long for it to finish.",

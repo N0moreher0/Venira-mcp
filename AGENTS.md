@@ -136,9 +136,10 @@ source edits** or the MCP tools serve the old build.
   the audit trail.
 - `shell_run` is background by default and returns promptly with `run_id` + `kill_key` after
   spawn; poll `shell_status` until `running=false`, or use `background: false` for short commands
-  whose output you need now. Inside `execute_js`, poll with `venira.shellStatus(runId, { wait_seconds })`
-  while budget remains, or the outer `shell_status` next turn. `ok=true` only means the call
-  completed — read `status`/`running`/`exit_code`.
+  whose output you need now, or `wait_s: N` to wait up to N seconds for the final output (hybrid:
+  if the command is still running, the envelope returns `running: true` + `run_id`). Inside
+  `execute_js`, poll with `venira.shellStatus(runId, { wait_seconds })` while budget remains, or the
+  outer `shell_status` next turn. `ok=true` only means the call completed — read `status`/`running`/`exit_code`.
 - `approval_required`: stop, show the user `approval_id` and `approve_command`, retry once after
   they confirm. Never approve it yourself and never loop.
 - Treat `ok:false` + `retryable:false` as final; follow the envelope's `hint`/`next_actions`.
@@ -178,7 +179,7 @@ Clients may prefix tool names (`mcp__venira__read_file`). The bare name is the s
 | Find | `recent_files(limit,depth)`, `list_files(relative_path,depth,limit)`, `search(query,kind=file_name\|directory_name\|literal_content\|definition,relative_path,glob,regex,context_lines,queries[])`, `get_file_info(relative_path,missing_ok)` |
 | Read | `read_file(relative_path,start_line,end_line,ranges[])` or `requests[]` (max 8 files), `outline_symbol`, `symbol_references(symbol_name,scope)`, `dependency_graph(kind,relative_path,depth)`, `diff_files(relative_path_a,relative_path_b)` |
 | Edit | `edit_file`, `write_file(mode=create\|overwrite\|append)`, `apply_patch(patch,dry_run)`, `create` (folder), `move_path(from,to)`, `copy_path(from,to)`, `delete_path(relative_path,recursive)` |
-| Run | `shell_run(command,shell,relative_cwd,background,timeout_s,secret_env)`, `shell_status(run_id,wait_seconds)`, `shell_cancel(run_id,kill_key)`, `shell_cancel_session`, `execute_js(code,argv,timeout_s)` |
+| Run | `shell_run(command,shell,relative_cwd,background,timeout_s,wait_s,secret_env)`, `shell_status(run_id,wait_seconds)`, `shell_cancel(run_id,kill_key)`, `shell_cancel_session`, `execute_js(code,argv,timeout_s)` |
 | Safety and git | `snapshot(action=create\|list\|restore\|delete\|mirror)`, `git(action=status\|diff\|log\|branch\|commit\|stash\|push\|fetch\|pull\|show\|restore)`, `memory(action=read\|write)`, `switch_workspace(root)` |
 | Ship | `pr_*`, `ci_*`, `github_connect(action=start\|poll)`, `secret(action=set\|get\|list\|delete)` |
 | Diagnose | `health(sections)`, `cache_clear`, `trace_status`, `read_audit` |
@@ -189,7 +190,7 @@ Clients may prefix tool names (`mcp__venira__read_file`). The bare name is the s
 A frozen global `venira` is available. Every call returns `{ ok, status, kind, data, hint? }`; `ok:false` is a value to inspect, policy denials throw.
 
 - Files: `read`, `search`, `list`, `recent`, `info`, `outline`, `refs`, `diff`, `write(path,content,reason,sha?)` (overwrite), `edit(edits,reason)`, `patch`, `mkdir`, `move`, `copy`, `remove(path,reason)`.
-- Run and ship: `shell(cmd,{background:false})`, `shellStatus(runId,{wait_seconds})`, `snapshot(action,opts)`, `git(action,args)` (branch/stash operation goes in `args.sub`), `memory("read")`, `memory("write",content,ifVersion)`, `graph`.
+- Run and ship: `shell(cmd,{background:false})` or `shell(cmd,{wait_s:N})`, `shellStatus(runId,{wait_seconds})`, `snapshot(action,opts)`, `git(action,args)` (branch/stash operation goes in `args.sub`), `memory("read")`, `memory("write",content,ifVersion)`, `graph`.
 - Everything else: `venira.raw(op,args)` with the bare tool name; `venira.help("ci"|"pr"|"secret"|"audit"|"screen"|"ops")` prints signatures. `switch_workspace` and `execute_js` cannot be called from a snippet.
 
 Print a short summary, not whole files. The snippet defaults to a 30 s limit: raise `timeout_s` (max 600) for builds. `ok:true` on the outer call only means the snippet ran; check `exit_code`. Background runs survive the snippet: poll them next turn with `shell_status`.
@@ -223,7 +224,7 @@ Print a short summary, not whole files. The snippet defaults to a 30 s limit: ra
 ## 4. Verify
 
 - Review with `git action=diff include_patch=true`.
-- Run the narrowest check first, then the full suite once. `shell_run` is background by default: poll `shell_status` until `running=false`; use `background=false` for short commands. Read `status` and `exit_code`.
+- Run the narrowest check first, then the full suite once. `shell_run` is background by default: poll `shell_status` until `running=false`; use `background=false` for short commands or `wait_s:N` to wait a bounded window for the final output. Read `status` and `exit_code`.
 - On Windows the default shell may be cmd; pass `shell` when syntax matters. PowerShell 5.1 has no `&&`.
 - If you cannot run a check, say so.
 

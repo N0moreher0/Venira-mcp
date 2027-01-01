@@ -49,6 +49,8 @@ type RunData = {
   running: boolean | null;
   exit_code: number | null;
   timed_out?: boolean;
+  wait_s?: number;
+  hybrid_finished?: boolean;
   stdout?: string;
   stderr?: string;
   stdout_tail?: string;
@@ -159,8 +161,36 @@ await check("a timed-out background command reports timed_out after polling", as
   }
 });
 
-console.log(`\n${failures.length === 0 ? "PASS" : "FAIL"}: ${checks - failures.length}/${checks} checks`);
+await check("wait_s returns the final output when the command finishes in time", async () => {
+  const data = await attempt("echo hybrid-fast", { wait_s: 2 });
+  assert.equal(data.running, false, "a fast command must finish inside the wait_s window");
+  assert.equal(data.exit_code, 0);
+  assert.equal(data.hybrid_finished, true, "the hybrid path must mark that it finished in time");
+  assert.equal(data.wait_s, 2, "the wait_s field must be echoed back");
+  assert.match(data.stdout ?? "", /hybrid-fast/, "the final stdout must be present");
+  assert.match(data.stdout_tail ?? "", /hybrid-fast/, "the stdout_tail alias must carry the same output");
+});
+
+await check("wait_s shorter than the command returns running:true for polling", async () => {
+  const data = await attempt("npm test > hybrid-short.txt", { wait_s: 1 });
+  assert.equal(data.running, true, "the slow command must still be running after a 1 s wait_s");
+  assert.equal(data.hybrid_finished, false, "the hybrid path must say it did not finish in time");
+  const status = await shellModule.opShellStatus({ run_id: data.run_id, wait_seconds: 8 });
+  const sdata = (status.result?.data ?? {}) as { running: boolean | null };
+  assert.equal(sdata.running, false, "the command must finish inside the poll wait");
+});
+
+await check("wait_s long enough for the command returns the final output", async () => {
+  const data = await attempt("npm test", { wait_s: 6 });
+  assert.equal(data.running, false, "the command must finish inside the 6 s wait_s window");
+  assert.equal(data.exit_code, 0);
+  assert.equal(data.hybrid_finished, true);
+  assert.match(data.stdout ?? "", /slow-done/, "the final stdout must be present");
+  assert.match(data.stdout_tail ?? "", /slow-done/, "the stdout_tail alias must carry the same output");
+});
+
+console.log("\n" + (failures.length === 0 ? "PASS" : "FAIL") + ": " + (checks - failures.length) + "/" + checks + " checks");
 if (failures.length > 0) {
-  for (const name of failures) console.log(`  failed: ${name}`);
+  for (const name of failures) console.log("  failed: " + name);
   process.exit(1);
 }

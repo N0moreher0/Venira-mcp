@@ -73,6 +73,8 @@ export async function opShellRun(
   const secretNames = normalizeSecretEnv(args.secret_env);
   const timeoutMs = clampTimeout(args.timeout_s);
   const foreground = !parseBackgroundFlag(args.background);
+  const waitS = Math.min(300, Math.max(0, Number(args.wait_s ?? 0)));
+  const hybrid = waitS > 0;
   // Roadmap item 17: the fingerprint of this invocation. It carries the
   // normalized command, the shell, the resolved cwd and the non-secret
   // inputs - never a secret value.
@@ -630,11 +632,27 @@ export async function opShellRun(
     run.timer.unref?.();
   }
 
-  if (foreground) {
+  let hybridFinished = false;
+  if (foreground && !hybrid) {
     // Foreground: block until the process has exited *and* stdout/stderr are
     // flushed, so the call returns the complete final output. There is no 2 s
     // cap here: the only bound is timeout_ms (plus the tool-call budget).
     await Promise.race([run.closedPromise, foregroundReleased]);
+  } else if (hybrid) {
+    // Hybrid (wait_s): wait up to the caller's window for the command to
+    // finish. If it does, finalise like a foreground call; if not, return the
+    // run_id so the caller can poll shell_status.
+    const deadline = Date.now() + waitS * 1000;
+    while (run.running && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!run.running && run.exit_code !== null) {
+      hybridFinished = true;
+      await Promise.race([
+        run.closedPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, CLOSE_GRACE_MS + 1_000)),
+      ]);
+    }
   } else {
     // Async: wait briefly for the process to actually start, fail, or finish a
     // fast command, then return the run_id for polling. The 2 s cap used to
@@ -675,10 +693,12 @@ export async function opShellRun(
     `${run.stdout_full}\n${run.stderr_full}`,
   );
 
-  // Foreground: output is final now (we awaited 'close'), so trim tails and
-  // cache here. The async path does the same in the 'close' handler instead —
-  // trimming here would freeze empty tails before the child produced output.
-  if (foreground) {
+  // Foreground and finished hybrid: output is final now (we awaited 'close'),
+  // so trim tails and cache here. The plain async path does the same in the
+  // 'close' handler instead — trimming here would freeze empty tails before
+  // the child produced output.
+  const finalise = foreground || hybridFinished;
+  if (finalise) {
     decodeRunOutput();
     run.stdout_tail = trimTail(run.stdout_full);
     run.stderr_tail = trimTail(run.stderr_full);
@@ -693,8 +713,8 @@ export async function opShellRun(
   }
 
   const [finalStdout, finalStderr] = await Promise.all([
-    redactSecretText(foreground ? run.stdout_full : run.stdout_tail),
-    redactSecretText(foreground ? run.stderr_full : run.stderr_tail),
+    redactSecretText(finalise ? run.stdout_full : run.stdout_tail),
+    redactSecretText(finalise ? run.stderr_full : run.stderr_tail),
   ]);
   const [finalTailStdout, finalTailStderr] = await Promise.all([
     redactSecretText(run.stdout_tail),
@@ -720,6 +740,7 @@ export async function opShellRun(
         truncated: run.stdout_full.length >= MAX_OUTPUT_BYTES || run.stderr_full.length >= MAX_OUTPUT_BYTES,
         dropped_bytes: run.dropped_bytes,
         timed_out: run.timed_out,
+        ...(waitS > 0 ? { wait_s: waitS, hybrid_finished: hybridFinished } : {}),
         ...(secretNames.length > 0 ? { secret_env: secretNames } : {}),
         ...(binary.path ? { shell_path: binary.path } : {}),
         shell_kind: shellKind,
