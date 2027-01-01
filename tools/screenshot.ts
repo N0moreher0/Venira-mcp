@@ -87,8 +87,12 @@ export type CaptureOptions = {
   jpegQuality?: number;
   /** auto (default) = accessibility tree first, edge detector as the fallback; none = image only. */
   detector?: "auto" | DetectorName;
-  /** Draw a coordinate grid every N global physical pixels (0 / undefined = off). */
-  gridStep?: number;
+  /** Faint dashed grid every 100 ruler units (default true). */
+  grid?: boolean;
+  /** Region of the window's client area, rendered 1:1; the whole result is then in client coordinates. */
+  crop?: { x: number; y: number; w: number; h: number };
+  /** Report in the window's client coordinates without cropping (screen_act's verify capture). */
+  clientSpace?: boolean;
   /** Coordinate rulers in a margin around the image (default true). */
   ruler?: boolean;
   /** Compare against the previous capture of the same target and return only the delta. */
@@ -133,6 +137,8 @@ export type InteractOptions = {
   actions: ActionCommand[];
   /** Which screen the chain targets (focus + the verify step). */
   windowTitle?: string;
+  /** Target window: x/y are then pixels of its client area (Windows). */
+  hwnd?: number;
   /** Which monitor to verify against (default 0). */
   monitorIndex?: number;
   /** true (default) = capture again afterwards and report the change. */
@@ -217,6 +223,9 @@ export type VisionScanResult = {
   diff_baseline?: boolean;
   /** The id of this capture's snapshot (the stale-ID guard quotes it). */
   snap_id?: string;
+  /** "client" when every coordinate is relative to hwnd's client area. */
+  coordSpace?: "client";
+  hwnd?: number;
   /** The character-grid rendering of the frame (ascii mode only). */
   ascii_art?: string;
   /** Grid geometry + element click points + fg/bg hex (ascii mode only). */
@@ -244,6 +253,8 @@ const sessionState: {
   snapSeq: number;
   /** The window handle of the last capture, for the stale guard and the accessibility patterns. */
   lastTargetHwnd?: number;
+  /** Where the last click landed: client offset when hwnd is known, else global. */
+  lastClick?: { x: number; y: number; hwnd?: number };
 } = {
   lastGray: null,
   lastElements: new Map<number, UIElement>(),
@@ -259,6 +270,7 @@ type SnapSnapshot = {
   snapId: string;
   targetKey: string;
   hwnd?: number;
+  space?: "client";
   elements: Array<{ id: number; label?: string; role?: string; automationId?: string }>;
 };
 
@@ -1826,6 +1838,61 @@ export function addRulers(image: Raster, k: number, originX: number, originY: nu
   return out;
 }
 
+const GRID_STEP = 100;
+const GRID_ALPHA = 0.15;
+
+/** The last-click mark: a red cross with an open centre, so the target stays visible. */
+export function drawCross(image: Raster, cx: number, cy: number): void {
+  const red: Rgb = [255, 40, 40];
+  const put = (x: number, y: number) => {
+    if (x >= 0 && y >= 0 && x < image.width && y < image.height) blendPixel(image, x, y, red, 1);
+  };
+  for (let d = 4; d <= 14; d++) {
+    for (let w = 0; w < 2; w++) {
+      put(cx + d, cy + w);
+      put(cx - d, cy + w);
+      put(cx + w, cy + d);
+      put(cx + w, cy - d);
+    }
+  }
+}
+
+/** Move elements into another origin (global -> client). */
+function shiftElements(list: UIElement[], dx: number, dy: number): UIElement[] {
+  if (!dx && !dy) return list;
+  return list.map((e) => ({
+    ...e,
+    box: [e.box[0] - dx, e.box[1] - dy, e.box[2] - dx, e.box[3] - dy] as Box,
+    center: [e.center[0] - dx, e.center[1] - dy] as [number, number],
+  }));
+}
+
+async function rememberClick(backend: ScreenBackend, hwnd: number | undefined, point: [number, number]): Promise<void> {
+  sessionState.lastClick = { x: point[0], y: point[1] };
+  if (!hwnd || !backend.clientRect) return;
+  try {
+    const r = await backend.clientRect(hwnd, false);
+    const x = point[0] - r.x;
+    const y = point[1] - r.y;
+    if (x >= 0 && y >= 0 && x < r.width && y < r.height) sessionState.lastClick = { x, y, hwnd };
+  } catch {
+    // The click may have closed the window: the global point is still right.
+  }
+}
+
+/** The last click in global pixels; null when none, or its window is gone or minimized. */
+async function lastClickPoint(backend: ScreenBackend): Promise<[number, number] | null> {
+  const click = sessionState.lastClick;
+  if (!click) return null;
+  if (!click.hwnd || !backend.clientRect) return [click.x, click.y];
+  try {
+    const r = await backend.clientRect(click.hwnd, false);
+    return [r.x + click.x, r.y + click.y];
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Scale the region to outW, draw the optional coordinate grid and the numbered boxes, encode.
  * localElements are in the region's own pixels; originX/Y are the region's GLOBAL origin (for the
@@ -1834,26 +1901,23 @@ export function addRulers(image: Raster, k: number, originX: number, originY: nu
 export function renderMarked(
   region: Raster,
   localElements: UIElement[],
-  settings: { outW: number; quality: number; gridStep: number; originX: number; originY: number; ruler?: boolean },
+  settings: { outW: number; quality: number; grid?: boolean; originX: number; originY: number; ruler?: boolean; png?: boolean; mark?: [number, number] },
 ): { data: Buffer; mime: string; width: number; height: number } {
   const k = settings.outW / region.width;
   const canvas = scaleRaster(region, settings.outW, Math.round(region.height * k));
   const copy = canvas === region ? { width: canvas.width, height: canvas.height, data: canvas.data.slice() } : canvas;
-  const step = settings.gridStep;
-  if (step >= 8) {
-    const every = Math.max(1, Math.ceil(44 / (step * k)));
-    const grid: Rgb = [255, 0, 255];
-    let n = 0;
-    for (let gx = Math.ceil(settings.originX / step) * step; (gx - settings.originX) * k < copy.width; gx += step, n++) {
+  if (settings.grid) {
+    const white: Rgb = [255, 255, 255];
+    const first = (origin: number) => Math.ceil(origin / GRID_STEP) * GRID_STEP;
+    for (let gx = first(settings.originX); (gx - settings.originX) * k < copy.width; gx += GRID_STEP) {
       const lx = Math.round((gx - settings.originX) * k);
-      for (let y = 0; y < copy.height; y++) blendPixel(copy, lx, y, grid, 0.3);
-      if (n % every === 0) drawDigits(copy, String(gx), lx + 2, 2, 1, [255, 255, 255], [0, 0, 0]);
+      if (lx >= copy.width) break;
+      for (let y = 0; y < copy.height; y++) if (y % 8 < 4) blendPixel(copy, lx, y, white, GRID_ALPHA);
     }
-    n = 0;
-    for (let gy = Math.ceil(settings.originY / step) * step; (gy - settings.originY) * k < copy.height; gy += step, n++) {
+    for (let gy = first(settings.originY); (gy - settings.originY) * k < copy.height; gy += GRID_STEP) {
       const ly = Math.round((gy - settings.originY) * k);
-      for (let x = 0; x < copy.width; x++) blendPixel(copy, x, ly, grid, 0.3);
-      if (n % every === 0) drawDigits(copy, String(gy), 2, ly + 2, 1, [255, 255, 255], [0, 0, 0]);
+      if (ly >= copy.height) break;
+      for (let x = 0; x < copy.width; x++) if (x % 8 < 4) blendPixel(copy, x, ly, white, GRID_ALPHA);
     }
   }
   for (const el of localElements) {
@@ -1865,11 +1929,22 @@ export function renderMarked(
     strokeRect(copy, x1, y1, x2, y2, color, 2);
     const text = String(el.id);
     const size = textSize(text, 2);
-    const ly = y1 >= size.h ? y1 - size.h : y1;
-    drawDigits(copy, text, x1, ly, 2, [255, 255, 255], color);
+    // The badge stays outside the box so it never hides the control's own text.
+    let lx = x1;
+    let ly = y1 - size.h;
+    if (ly < 0) {
+      if (y2 + size.h <= copy.height) ly = y2;
+      else {
+        ly = Math.max(0, y1);
+        lx = x1 >= size.w ? x1 - size.w : x2;
+      }
+    }
+    drawDigits(copy, text, lx, ly, 2, [255, 255, 255], color);
   }
+  if (settings.mark) drawCross(copy, Math.round(settings.mark[0] * k), Math.round(settings.mark[1] * k));
   const final = settings.ruler ? addRulers(copy, k, settings.originX, settings.originY) : copy;
   const size = { width: final.width, height: final.height };
+  if (settings.png) return { data: pngEncode(final), mime: "image/png", ...size };
   try {
     return { data: encodeJpeg(final, settings.quality), mime: "image/jpeg", ...size };
   } catch {
@@ -1903,6 +1978,8 @@ type InvokeLocator = { x: number; y: number; name?: string; role?: string };
 
 interface ScreenBackend {
   readonly name: string;
+  /** Windows: the client area of a window in global pixels; activate brings it to the front. */
+  clientRect?(hwnd: number, activate: boolean): Promise<{ x: number; y: number; width: number; height: number }>;
   capture(o: { windowTitle?: string; monitorIndex: number; hwnd?: number }): Promise<CaptureTarget>;
   /** Accessibility-tree controls in GLOBAL physical pixels (tier 1), when the OS offers them. */
   a11y?(target: CaptureTarget, budgetMs: number, max: number): Promise<Detection[]>;
@@ -1940,7 +2017,7 @@ interface ScreenBackend {
   dispose(): void;
 }
 
-const WIN_WORKER_SOURCE = "$ErrorActionPreference = 'Stop'\n$utf8 = New-Object System.Text.UTF8Encoding($false)\n[Console]::OutputEncoding = $utf8\n[Console]::InputEncoding = $utf8\n$csharp = @'\nusing System;\nusing System.Collections.Generic;\nusing System.Drawing;\nusing System.Drawing.Imaging;\nusing System.IO;\nusing System.Runtime.InteropServices;\nusing System.Text;\nusing System.Threading;\n\npublic static class W {\n  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }\n  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }\n  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }\n  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }\n  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }\n  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }\n  delegate bool EnumProc(IntPtr h, IntPtr l);\n\n  [DllImport(\"user32.dll\")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);\n  [DllImport(\"user32.dll\")] static extern bool SetProcessDPIAware();\n  [DllImport(\"user32.dll\")] static extern uint GetDpiForSystem();\n  [DllImport(\"user32.dll\")] static extern bool EnumWindows(EnumProc p, IntPtr l);\n  [DllImport(\"user32.dll\")] static extern bool IsWindowVisible(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool IsIconic(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool GetWindowRect(IntPtr h, out RECT r);\n  [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);\n  [DllImport(\"user32.dll\")] static extern IntPtr GetForegroundWindow();\n  [DllImport(\"user32.dll\")] static extern bool SetForegroundWindow(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool ShowWindow(IntPtr h, int c);\n  [DllImport(\"user32.dll\")] static extern bool SetCursorPos(int x, int y);\n  [DllImport(\"user32.dll\")] static extern bool GetCursorPos(out POINT p);\n  [DllImport(\"user32.dll\")] static extern short GetAsyncKeyState(int vk);\n  [DllImport(\"user32.dll\")] static extern uint SendInput(uint n, INPUT[] i, int size);\n  [DllImport(\"dwmapi.dll\")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);\n  [DllImport(\"user32.dll\")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);\n  [DllImport(\"user32.dll\")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);\n\n  static string needle;\n  static IntPtr found;\n  static string foundTitle;\n  static EnumProc cb = new EnumProc(Collect);\n\n  public static void Init() {\n    try {\n      if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();\n    } catch (Exception) {\n      try { SetProcessDPIAware(); } catch (Exception) { }\n    }\n  }\n\n  public static double Scale() {\n    try { return GetDpiForSystem() / 96.0; } catch (Exception) { return 1.0; }\n  }\n\n  static string TitleOf(IntPtr h) {\n    StringBuilder sb = new StringBuilder(512);\n    GetWindowText(h, sb, 512);\n    return sb.ToString();\n  }\n\n  static bool Usable(IntPtr h, string sub, out string title) {\n    title = null;\n    if (!IsWindowVisible(h) || IsIconic(h)) return false;\n    string t = TitleOf(h);\n    if (t.Length == 0) return false;\n    if (t.IndexOf(sub, StringComparison.OrdinalIgnoreCase) < 0) return false;\n    RECT r;\n    if (!GetWindowRect(h, out r) || r.Right - r.Left < 2 || r.Bottom - r.Top < 2) return false;\n    title = t;\n    return true;\n  }\n\n  static bool Collect(IntPtr h, IntPtr l) {\n    string t;\n    if (Usable(h, needle, out t)) { found = h; foundTitle = t; return false; }\n    return true;\n  }\n\n  [DllImport(\"user32.dll\")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);\n  [DllImport(\"dwmapi.dll\", EntryPoint = \"DwmGetWindowAttribute\")] static extern int DwmGetInt(IntPtr h, int a, out int v, int size);\n  public static string[] ListWindows() {\n    System.Collections.Generic.List<string> list = new System.Collections.Generic.List<string>();\n    EnumProc p = delegate(IntPtr h, IntPtr l) {\n      if (!IsWindowVisible(h)) return true;\n      string t = TitleOf(h);\n      if (t.Length == 0) return true;\n      int cloaked = 0;\n      if (DwmGetInt(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;\n      uint pid; GetWindowThreadProcessId(h, out pid);\n      list.Add(h.ToInt64() + \"\\t\" + pid + \"\\t\" + (IsIconic(h) ? 1 : 0) + \"\\t\" + t.Replace('\\t', ' '));\n      return true;\n    };\n    EnumWindows(p, IntPtr.Zero);\n    return list.ToArray();\n  }\n\n  public static string FindWindow(string sub, out IntPtr hwnd) {\n    needle = sub; found = IntPtr.Zero; foundTitle = null;\n    string t;\n    IntPtr fg = GetForegroundWindow();\n    if (fg != IntPtr.Zero && Usable(fg, sub, out t)) { hwnd = fg; return t; }\n    EnumWindows(cb, IntPtr.Zero);\n    hwnd = found;\n    return foundTitle;\n  }\n\n  public static bool FrameRect(IntPtr h, out int l, out int t, out int r, out int b) {\n    RECT rc = new RECT();\n    int hr = -1;\n    try { hr = DwmGetWindowAttribute(h, 9, out rc, Marshal.SizeOf(typeof(RECT))); } catch (Exception) { hr = -1; }\n    if (hr != 0) {\n      if (!GetWindowRect(h, out rc)) { l = 0; t = 0; r = 0; b = 0; return false; }\n    }\n    l = rc.Left; t = rc.Top; r = rc.Right; b = rc.Bottom;\n    return true;\n  }\n\n  [DllImport(\"user32.dll\")] static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);\n  [DllImport(\"user32.dll\", CharSet=CharSet.Unicode, EntryPoint=\"GetClassNameW\")] static extern int ClassNameRaw(IntPtr h, System.Text.StringBuilder s, int n);\n  [DllImport(\"oleacc.dll\")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);\n\n  static string ClassOf(IntPtr h) { var s = new System.Text.StringBuilder(128); ClassNameRaw(h, s, 128); return s.ToString(); }\n\n  // Chromium and Electron build their accessibility tree only once a client asks\n  // for it: ask every renderer child window. Returns false for other toolkits.\n  public static bool WakeChromium(long top) {\n    IntPtr h = new IntPtr(top);\n    if (!ClassOf(h).StartsWith(\"Chrome_\")) return false;\n    EnumChildWindows(h, delegate(IntPtr c, IntPtr x) {\n      if (ClassOf(c) == \"Chrome_RenderWidgetHostHWND\") {\n        object o; Guid iid = new Guid(\"618736e0-3c3d-11cf-810c-00aa00389b71\");\n        try { AccessibleObjectFromWindow(c, 0xFFFFFFFC, ref iid, out o); } catch (Exception) { }\n      }\n      return true;\n    }, IntPtr.Zero);\n    return true;\n  }\n\n  public static long ForegroundHandle() { return GetForegroundWindow().ToInt64(); }\n\n  public static string ForegroundTitle() {\n    IntPtr h = GetForegroundWindow();\n    return h == IntPtr.Zero ? \"\" : TitleOf(h);\n  }\n\n  public static bool Focus(IntPtr h) {\n    if (IsIconic(h)) ShowWindow(h, 9);\n    return SetForegroundWindow(h);\n  }\n\n  public static void Capture(int x, int y, int w, int h, string path) {\n    using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {\n      using (Graphics g = Graphics.FromImage(bmp)) {\n        g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);\n      }\n      WriteRaw(bmp, path);\n    }\n  }\n\n  public static void WriteRaw(Bitmap bmp, string path) {\n    int w = bmp.Width;\n    int hh = bmp.Height;\n    BitmapData d = bmp.LockBits(new Rectangle(0, 0, w, hh), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);\n    try {\n      int stride = Math.Abs(d.Stride);\n      byte[] buf = new byte[stride * hh];\n      Marshal.Copy(d.Scan0, buf, 0, buf.Length);\n      using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write)) {\n        fs.Write(BitConverter.GetBytes(w), 0, 4);\n        fs.Write(BitConverter.GetBytes(hh), 0, 4);\n        fs.Write(BitConverter.GetBytes(stride), 0, 4);\n        fs.Write(buf, 0, buf.Length);\n      }\n    } finally { bmp.UnlockBits(d); }\n  }\n\n  public static string CaptureWindow(IntPtr h, string path, out bool wasMinimized, out bool restored) {\n    // PrintWindow renders the window surface even when another window covers it. A minimized\n    // window is restored WITHOUT activating it (SW_SHOWNOACTIVATE) and minimized again right\n    // after the capture, so the user never sees it pop up.\n    wasMinimized = IsIconic(h);\n    restored = false;\n    if (wasMinimized) {\n      ShowWindow(h, 4);\n      SetWindowPos(h, new IntPtr(1), 0, 0, 0, 0, 0x0043);\n      Thread.Sleep(120);\n      restored = true;\n    }\n    int l = 0, t = 0, r = 0, b = 0;\n    if (!FrameRect(h, out l, out t, out r, out b)) {\n      if (wasMinimized) ShowWindow(h, 6);\n      return \"no_frame\";\n    }\n    int w = r - l;\n    int hh = b - t;\n    if (w < 2 || hh < 2) {\n      if (wasMinimized) ShowWindow(h, 6);\n      return \"empty\";\n    }\n    // PrintWindow draws from the GetWindowRect origin, which includes invisible resize borders;\n    // render that whole rect and keep the visible (DWM) part, so pixel (0,0) is really at (l,t).\n    RECT wr;\n    if (!GetWindowRect(h, out wr)) { wr.Left = l; wr.Top = t; wr.Right = r; wr.Bottom = b; }\n    string err = \"\";\n    using (Bitmap full = new Bitmap(Math.Max(w, wr.Right - wr.Left), Math.Max(hh, wr.Bottom - wr.Top), PixelFormat.Format32bppArgb)) {\n      using (Graphics g = Graphics.FromImage(full)) {\n        IntPtr hdc = g.GetHdc();\n        try {\n          if (!PrintWindow(h, hdc, 2)) err = \"print_failed\";\n        } finally {\n          g.ReleaseHdc(hdc);\n        }\n      }\n      Rectangle keep = new Rectangle(Math.Max(0, l - wr.Left), Math.Max(0, t - wr.Top), w, hh);\n      keep.Intersect(new Rectangle(0, 0, full.Width, full.Height));\n      using (Bitmap bmp = full.Clone(keep, full.PixelFormat)) WriteRaw(bmp, path);\n    }\n    if (wasMinimized) ShowWindow(h, 6);\n    return err;\n  }\n\n  public static string WindowTitle(IntPtr h) {\n    return TitleOf(h);\n  }\n\n  static void Send(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }\n\n  static INPUT Mouse(uint flags, uint data) {\n    INPUT i = new INPUT();\n    i.type = 0;\n    i.u.mi.dwFlags = flags;\n    i.u.mi.mouseData = data;\n    return i;\n  }\n\n  static INPUT Key(ushort vk, ushort scan, uint flags) {\n    INPUT i = new INPUT();\n    i.type = 1;\n    i.u.ki.wVk = vk;\n    i.u.ki.wScan = scan;\n    i.u.ki.dwFlags = flags;\n    return i;\n  }\n\n  static bool Extended(int vk) {\n    return vk == 0x21 || vk == 0x22 || vk == 0x23 || vk == 0x24 || (vk >= 0x25 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C;\n  }\n\n  public static void MoveTo(int x, int y) { SetCursorPos(x, y); }\n\n  public static void Drag(int x1, int y1, int x2, int y2, int button, int steps, int hold) {\n    uint down = button == 2 ? 0x0008u : 0x0002u;\n    uint up = button == 2 ? 0x0010u : 0x0004u;\n    if (steps < 2) steps = 2;\n    SetCursorPos(x1, y1);\n    Thread.Sleep(60);\n    Send(new INPUT[] { Mouse(0x0001u, 0), Mouse(down, 0) });\n    try {\n      Thread.Sleep(hold);\n      for (int i = 1; i <= steps; i++) {\n        int cx; int cy; bool esc;\n        Cursor(out cx, out cy, out esc);\n        if (esc) break;\n        SetCursorPos(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps);\n        Send(new INPUT[] { Mouse(0x0001u, 0) });\n        Thread.Sleep(16);\n      }\n      Thread.Sleep(60);\n    } finally {\n      Send(new INPUT[] { Mouse(up, 0) });\n    }\n  }\n\n  public static void Click(int x, int y, int button, int count) {\n    SetCursorPos(x, y);\n    Thread.Sleep(30);\n    uint down = button == 2 ? 0x0008u : 0x0002u;\n    uint up = button == 2 ? 0x0010u : 0x0004u;\n    for (int i = 0; i < count; i++) {\n      Send(new INPUT[] { Mouse(down, 0), Mouse(up, 0) });\n      if (i + 1 < count) Thread.Sleep(40);\n    }\n  }\n\n  public static void Wheel(int dx, int dy) {\n    if (dy != 0) Send(new INPUT[] { Mouse(0x0800u, unchecked((uint)dy)) });\n    if (dx != 0) Send(new INPUT[] { Mouse(0x1000u, unchecked((uint)dx)) });\n  }\n\n  public static void KeyChord(int[] vks) {\n    List<INPUT> list = new List<INPUT>();\n    for (int i = 0; i < vks.Length; i++) list.Add(Key((ushort)vks[i], 0, Extended(vks[i]) ? 1u : 0u));\n    for (int i = vks.Length - 1; i >= 0; i--) list.Add(Key((ushort)vks[i], 0, Extended(vks[i]) ? 3u : 2u));\n    Send(list.ToArray());\n  }\n\n  public static void TypeText(string s) {\n    int n = 0;\n    foreach (char c in s) {\n      if (c == '\\r') continue;\n      if (c == '\\n') { KeyChord(new int[] { 0x0D }); continue; }\n      if (c == '\\t') { KeyChord(new int[] { 0x09 }); continue; }\n      Send(new INPUT[] { Key(0, c, 4u), Key(0, c, 6u) });\n      n++;\n      if ((n & 31) == 0) Thread.Sleep(5);\n    }\n  }\n\n  public static void Cursor(out int x, out int y, out bool esc) {\n    POINT p;\n    GetCursorPos(out p);\n    x = p.X; y = p.Y;\n    esc = (GetAsyncKeyState(0x1B) & 0x8000) != 0;\n  }\n}\n'@\nAdd-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition $csharp\n$ocr = $true\n$ocrError = ''\n$ocrHelper = @'\nparam([string]$x, [string]$y, [string]$w, [string]$h, [string]$max, [string]$img)\n$ErrorActionPreference = \"Stop\"\n[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)\ntry {\n  Add-Type -AssemblyName System.Runtime.WindowsRuntime\n  $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]\n  $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]\n  $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]\n  $asTask = @([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation?1' })[0]\n  function Await($op, [type]$type) { $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $null = $task.Wait(-1); $task.Result }\n  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\n  if ($null -eq $engine) { throw \"no OCR language pack is installed\" }\n  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($img)) ([Windows.Storage.StorageFile])\n  $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n  $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n  $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])\n  $stream.Dispose()\n  $lines = @($result.Lines | Select-Object -First ([int]$max) | ForEach-Object {\n    $rects = @($_.Words | ForEach-Object { $_.BoundingRect })\n    $l = ($rects | ForEach-Object { $_.X } | Measure-Object -Minimum).Minimum\n    $t = ($rects | ForEach-Object { $_.Y } | Measure-Object -Minimum).Minimum\n    $r = ($rects | ForEach-Object { $_.X + $_.Width } | Measure-Object -Maximum).Maximum\n    $bt = ($rects | ForEach-Object { $_.Y + $_.Height } | Measure-Object -Maximum).Maximum\n    @{ x = [int]$l + [int]$x; y = [int]$t + [int]$y; w = [int]($r - $l); h = [int]($bt - $t); c = 80; t = $_.Text }\n  })\n  Write-Output (\"available \" + (ConvertTo-Json -InputObject $lines -Compress))\n} catch {\n  Write-Output (\"unavailable \" + $_.Exception.Message)\n}\n'@\nfunction Run-Ocr {\n  param([int]$x, [int]$y, [int]$w, [int]$h, [int]$max, [string]$img)\n  $script = Join-Path $env:TEMP ('venira-ocr-' + [guid]::NewGuid().ToString('N') + '.ps1')\n  $result = Join-Path $env:TEMP ('venira-ocr-' + [guid]::NewGuid().ToString('N') + '.txt')\n  Set-Content -Path $script -Value $ocrHelper -Encoding ASCII\n  $proc = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$script,$x,$y,$w,$h,$max,('\"' + $img + '\"')) -PassThru -WindowStyle Hidden -RedirectStandardOutput $result\n  $sw = [Diagnostics.Stopwatch]::StartNew()\n  while (-not $proc.HasExited -and $sw.ElapsedMilliseconds -lt 25000) { Start-Sleep -Milliseconds 300 }\n  if (-not $proc.HasExited) { try { $proc.Kill() } catch { } }\n  $out = ''\n  if (Test-Path $result) { $out = (Get-Content $result -Raw -Encoding UTF8).Trim() }\n  Remove-Item $script, $result -ErrorAction SilentlyContinue\n  return $out\n}\n[W]::Init()\nAdd-Type -AssemblyName System.Windows.Forms\nAdd-Type -AssemblyName System.Drawing\n$uia = $true\ntry { Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes } catch { $uia = $false }\ntry { Add-Type -AssemblyName WindowsBase } catch { }\n\nfunction Send($obj) {\n  [Console]::Out.WriteLine((ConvertTo-Json -InputObject $obj -Compress -Depth 5))\n  [Console]::Out.Flush()\n}\nfunction B64([string]$s) {\n  if ([string]::IsNullOrEmpty($s)) { return '' }\n  return $utf8.GetString([Convert]::FromBase64String($s))\n}\nfunction Get-Monitors {\n  $all = @([System.Windows.Forms.Screen]::AllScreens)\n  $ordered = @($all | Where-Object { $_.Primary }) + @($all | Where-Object { -not $_.Primary })\n  $list = @()\n  $i = 0\n  foreach ($s in $ordered) {\n    $list += ,@{ index = $i; x = $s.Bounds.X; y = $s.Bounds.Y; width = $s.Bounds.Width; height = $s.Bounds.Height; primary = [bool]$s.Primary }\n    $i++\n  }\n  return ,$list\n}\nfunction Get-Element([double]$x, [double]$y, $aid, [int64]$hwnd) {\n  if (-not $uia) { return $null }\n  $el = $null\n  $by = ''\n  # 1) the exact control: the same automation id inside the same window. FromRuntimeId is not\n  # usable here (it throws on most controls), the automation id is the stable identity.\n  if ($aid -and $aid.Length -gt 0) {\n    if ($hwnd -eq 0) { $hwnd = [W]::ForegroundHandle() }\n    if ($hwnd -ne 0) {\n      try {\n        $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)\n        $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, [string]$aid)\n        $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)\n        if ($null -ne $el) { $by = 'aid' }\n      } catch { $el = $null }\n    }\n  }\n  # 2) whatever sits under the click point\n  if ($null -eq $el) {\n    try { $el = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($x, $y)) } catch { $el = $null }\n    if ($null -ne $el) { $by = 'point' }\n  }\n  if ($null -eq $el) { return $null }\n  try {\n    $name = [string]$el.Current.Name\n    $role = ([string]$el.Current.ControlType.ProgrammaticName).Replace('ControlType.', '')\n    $id = ''\n    try { $id = [string]$el.Current.AutomationId } catch { $id = '' }\n    $hw = 0\n    try { $hw = [int64]$el.Current.NativeWindowHandle } catch { $hw = 0 }\n    return @{ name = $name; role = $role; aid = $id; hwnd = $hw; by = $by; el = $el }\n  } catch { return $null }\n}\nfunction Same-Label([string]$a, [string]$b) {\n  $sep = [char[]]@(' ', [char]9, [char]10, [char]13)\n  $x = [string]::Join(' ', $a.Split($sep, [StringSplitOptions]::RemoveEmptyEntries)).ToLower()\n  $y = [string]::Join(' ', $b.Split($sep, [StringSplitOptions]::RemoveEmptyEntries)).ToLower()\n  if ($x.Length -gt 40) { $x = $x.Substring(0, 40).Trim() }\n  if ($y.Length -gt 40) { $y = $y.Substring(0, 40).Trim() }\n  return ($x -eq $y)\n}\nfunction Resolve-ByPoint($hit, [string]$role, [string]$name) {\n  # the control under the point must be the one the agent saw: same role and same name, the deepest element or an ancestor up to 3 levels (a Button wraps its Text)\n  $cur = $hit.el\n  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker\n  for ($i = 0; $i -lt 4 -and $null -ne $cur; $i++) {\n    try {\n      $r = ([string]$cur.Current.ControlType.ProgrammaticName).Replace('ControlType.', '')\n      $n = [string]$cur.Current.Name\n      $okName = if ($name.Length -eq 0) { $i -eq 0 } else { Same-Label $n $name }\n      if ($r -eq $role -and $okName) { return @{ name = $n; role = $r; aid = ''; hwnd = 0; by = 'point'; el = $cur } }\n      $cur = $walker.GetParent($cur)\n    } catch { return $null }\n  }\n  return $null\n}\nfunction Get-Controls([int64]$hwnd, [int]$budget, [int]$max) {\n  if (-not $uia) { throw '[screen_unsupported] UI Automation is not available on this host' }\n  $sw = [Diagnostics.Stopwatch]::StartNew()\n  if ($hwnd -eq 0) { $hwnd = [W]::ForegroundHandle() }\n  if ($hwnd -eq 0) { return @() }\n  $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)\n  $ct = [System.Windows.Automation.ControlType]\n  $prop = [System.Windows.Automation.AutomationElement]::ControlTypeProperty\n  $types = @($ct::Button, $ct::CheckBox, $ct::ComboBox, $ct::Edit, $ct::Hyperlink, $ct::ListItem, $ct::MenuItem, $ct::RadioButton, $ct::Slider, $ct::Spinner, $ct::SplitButton, $ct::TabItem, $ct::TreeItem, $ct::DataItem)\n  $conds = @()\n  foreach ($t in $types) { $conds += New-Object System.Windows.Automation.PropertyCondition($prop, $t) }\n  $anyType = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conds)\n  $visible = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)\n  $enabled = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true)\n  $cond = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($anyType, $visible, $enabled))\n  $cr = New-Object System.Windows.Automation.CacheRequest\n  $cr.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::NameProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::AutomationIdProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::ControlTypeProperty)\n  $scope = $cr.Activate()\n  try { $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) } finally { $scope.Dispose() }\n  $out = New-Object System.Collections.ArrayList\n  foreach ($e in $nodes) {\n    if ($sw.ElapsedMilliseconds -gt $budget) { break }\n    try {\n      $r = $e.Cached.BoundingRectangle\n      if ($r.IsEmpty -or $r.Width -lt 4 -or $r.Height -lt 4) { continue }\n      $role = ([string]$e.Cached.ControlType.ProgrammaticName).Replace('ControlType.', '')\n      $rt = @()\n      try { $rt = @($e.GetRuntimeId()) } catch { $rt = @() }\n      [void]$out.Add(@{ x1 = [int]$r.Left; y1 = [int]$r.Top; x2 = [int]$r.Right; y2 = [int]$r.Bottom; name = [string]$e.Cached.Name; role = $role; rt = $rt; aid = [string]$e.Cached.AutomationId })\n    } catch { continue }\n    if ($out.Count -ge $max) { break }\n  }\n  return ,$out\n}\n\n# First scan of a Chromium window only triggers its accessibility tree, so wait\n# and rescan until the element count stops growing. Once per window.\n$woken = @{}\nfunction Get-ControlsAwake([int64]$hwnd, [int]$budget, [int]$max) {\n  if ($hwnd -eq 0) { $hwnd = [W]::ForegroundHandle() }\n  $chromium = $false\n  if ($hwnd -ne 0 -and -not $woken.ContainsKey($hwnd)) { $chromium = [W]::WakeChromium($hwnd) }\n  $els = Get-Controls $hwnd $budget $max\n  if (-not $chromium) { return ,$els }\n  for ($i = 0; $i -lt 3 -and $els.Count -lt $max; $i++) {\n    Start-Sleep -Milliseconds 400\n    $next = Get-Controls $hwnd $budget $max\n    if ($next.Count -le $els.Count) { break }\n    $els = $next\n  }\n  $woken[$hwnd] = $true\n  return ,$els\n}\n\nSend @{ ready = $true; scale = [W]::Scale(); uia = $uia; ocr = $ocr; ocr_error = $ocrError }\nwhile ($true) {\n  $line = [Console]::In.ReadLine()\n  if ($null -eq $line) { break }\n  if ($line.Trim().Length -eq 0) { continue }\n  $id = 0\n  try {\n    $req = $line | ConvertFrom-Json\n    $id = [int]$req.id\n    switch ($req.cmd) {\n      'ping' { Send @{ id = $id; ok = $true; scale = [W]::Scale(); monitors = (Get-Monitors) } }\n      'capture' {\n        $title = B64 $req.titleB64\n        $hwnd = [IntPtr]::Zero\n        $matched = $null\n        $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n        if ($title.Length -gt 0) {\n          $matched = [W]::FindWindow($title, [ref]$hwnd)\n          if ([string]::IsNullOrEmpty($matched)) { throw '[screen_target] no visible window has a title containing that text' }\n          [int]$l = 0; [int]$t = 0; [int]$r = 0; [int]$b = 0\n          [void][W]::FrameRect($hwnd, [ref]$l, [ref]$t, [ref]$r, [ref]$b)\n          $x = [Math]::Max($l, $vs.Left); $y = [Math]::Max($t, $vs.Top)\n          $w = [Math]::Min($r, $vs.Right) - $x; $h = [Math]::Min($b, $vs.Bottom) - $y\n        } else {\n          $mons = Get-Monitors\n          $idx = [int]$req.monitor\n          if ($idx -lt 0 -or $idx -ge $mons.Count) { throw \"[screen_target] monitor index $idx does not exist (found $($mons.Count))\" }\n          $m = $mons[$idx]\n          $x = $m.x; $y = $m.y; $w = $m.width; $h = $m.height\n        }\n        if ($w -lt 2 -or $h -lt 2) { throw '[screen_target] the target area is empty' }\n        [W]::Capture([int]$x, [int]$y, [int]$w, [int]$h, [string]$req.path)\n        Send @{ id = $id; ok = $true; x = $x; y = $y; width = $w; height = $h; scale = [W]::Scale(); title = $matched; hwnd = [int64]$hwnd }\n      }\n      'capture_window' {\n        [IntPtr]$hw = [IntPtr]([int64]$req.hwnd)\n        if ($hw -eq [IntPtr]::Zero) { throw '[screen_target] capture_window needs an hwnd' }\n        [bool]$wm = $false\n        [bool]$rs = $false\n        $err = [W]::CaptureWindow($hw, [string]$req.path, [ref]$wm, [ref]$rs)\n        if ($err -ne '') { throw \"[screen_window_capture_unsupported] the window surface could not be rendered ($err)\" }\n        [int]$l = 0; [int]$t = 0; [int]$r = 0; [int]$b = 0\n        [void][W]::FrameRect($hw, [ref]$l, [ref]$t, [ref]$r, [ref]$b)\n        Send @{ id = $id; ok = $true; x = $l; y = $t; width = ($r - $l); height = ($b - $t); scale = [W]::Scale(); title = [W]::WindowTitle($hw); hwnd = [int64]$req.hwnd; was_minimized = $wm; restored = $rs }\n      }\n      'windows' {\n        $names = @{}\n        Get-Process | ForEach-Object { $names[[int]$_.Id] = $_.ProcessName }\n        $wins = @([W]::ListWindows() | ForEach-Object {\n          $p = $_.Split([char]9)\n          @{ hwnd = [int64]$p[0]; pid = [int]$p[1]; process = [string]$names[[int]$p[1]]; minimized = ($p[2] -eq '1'); title = $p[3] }\n        })\n        Send @{ id = $id; ok = $true; windows = $wins }\n      }\n      'a11y' {\n        $els = Get-ControlsAwake ([int64]$req.hwnd) ([int]$req.budget) ([int]$req.max)\n        Send @{ id = $id; ok = $true; elements = @($els) }\n      }\n      'ocr' {\n        $out = Run-Ocr ([int]$req.x) ([int]$req.y) ([int]$req.w) ([int]$req.h) ([int]$req.max) $(if ($req.path) { [string]$req.path } else { '-' })\n        if ($out.StartsWith('available ')) {\n          $json = $out.Substring(10)\n          $lines = $json | ConvertFrom-Json\n          Send @{ id = $id; ok = $true; lines = @($lines) }\n        } else {\n          Send @{ id = $id; ok = $false; error = ('ocr_unavailable: ' + ($out -replace '^unavailable ', '')) }\n        }\n      }\n      'probe' {\n        $el = Get-Element ([double]$req.x) ([double]$req.y) ([string]$req.aid) ([int64]$req.hwnd)\n        if ($null -eq $el) { Send @{ id = $id; ok = $false; error = 'probe_unresolved' } }\n        else { Send @{ id = $id; ok = $true; name = $el.name; role = $el.role; aid = $el.aid; hwnd = $el.hwnd; by = $el.by } }\n      }\n      'invoke' {\n        $el = Get-Element ([double]$req.x) ([double]$req.y) ([string]$req.aid) ([int64]$req.hwnd)\n        if ($null -ne $el -and $el.by -eq 'point') { $el = Resolve-ByPoint $el ([string]$req.role) (B64 ([string]$req.nameB64)) }\n        if ($null -eq $el) { Send @{ id = $id; ok = $false; error = 'element_unresolved' } }\n        else {\n          $applied = $false\n          $pattern = [string]$req.pattern\n          try {\n            $ae = $el.el\n            if ($pattern -eq 'invoke') {\n              $p = $ae.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)\n              $p.Invoke()\n              $applied = $true\n            } elseif ($pattern -eq 'toggle') {\n              $p = $ae.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)\n              $p.Toggle()\n              $applied = $true\n            } elseif ($pattern -eq 'select') {\n              $p = $ae.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)\n              $p.Select()\n              $applied = $true\n            } elseif ($pattern -eq 'value') {\n              $p = $ae.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)\n              $p.SetValue((B64 ([string]$req.valueB64)))\n              $applied = $true\n            }\n          } catch { $applied = $false }\n          Send @{ id = $id; ok = $true; applied = $applied; pattern = $pattern; by = $el.by }\n        }\n      }\n      'click' { [W]::Click([int]$req.x, [int]$req.y, [int]$req.button, [int]$req.count); Send @{ id = $id; ok = $true } }\n      'move' { [W]::MoveTo([int]$req.x, [int]$req.y); Send @{ id = $id; ok = $true } }\n      'drag' { [W]::Drag([int]$req.x, [int]$req.y, [int]$req.x2, [int]$req.y2, [int]$req.button, [int]$req.steps, [int]$req.hold); Send @{ id = $id; ok = $true } }\n      'type' { [W]::TypeText((B64 $req.textB64)); Send @{ id = $id; ok = $true } }\n      'keys' { $vks = [int[]]@($req.vks); [W]::KeyChord($vks); Send @{ id = $id; ok = $true } }\n      'wheel' { [W]::Wheel([int]$req.dx, [int]$req.dy); Send @{ id = $id; ok = $true } }\n      'focus' {\n        $ft = B64 $req.titleB64\n        $fh = [IntPtr]::Zero\n        $fm = [W]::FindWindow($ft, [ref]$fh)\n        $did = $false\n        if (-not [string]::IsNullOrEmpty($fm)) { $did = [W]::Focus($fh) }\n        Send @{ id = $id; ok = $true; focused = $did; title = $fm }\n      }\n      'foreground' { Send @{ id = $id; ok = $true; title = [W]::ForegroundTitle() } }\n      'cursor' {\n        [int]$cx = 0; [int]$cy = 0; [bool]$esc = $false\n        [W]::Cursor([ref]$cx, [ref]$cy, [ref]$esc)\n        Send @{ id = $id; ok = $true; x = $cx; y = $cy; esc = $esc }\n      }\n      default { throw \"unknown worker command\" }\n    }\n  } catch {\n    Send @{ id = $id; ok = $false; error = [string]$_.Exception.Message }\n  }\n}";
+const WIN_WORKER_SOURCE = "$ErrorActionPreference = 'Stop'\n$utf8 = New-Object System.Text.UTF8Encoding($false)\n[Console]::OutputEncoding = $utf8\n[Console]::InputEncoding = $utf8\n$csharp = @'\nusing System;\nusing System.Collections.Generic;\nusing System.Drawing;\nusing System.Drawing.Imaging;\nusing System.IO;\nusing System.Runtime.InteropServices;\nusing System.Text;\nusing System.Threading;\n\npublic static class W {\n  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }\n  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }\n  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }\n  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }\n  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }\n  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION u; }\n  delegate bool EnumProc(IntPtr h, IntPtr l);\n\n  [DllImport(\"user32.dll\")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);\n  [DllImport(\"user32.dll\")] static extern bool SetProcessDPIAware();\n  [DllImport(\"user32.dll\")] static extern uint GetDpiForSystem();\n  [DllImport(\"user32.dll\")] static extern bool EnumWindows(EnumProc p, IntPtr l);\n  [DllImport(\"user32.dll\")] static extern bool IsWindowVisible(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool IsIconic(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool GetWindowRect(IntPtr h, out RECT r);\n  [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);\n  [DllImport(\"user32.dll\")] static extern IntPtr GetForegroundWindow();\n  [DllImport(\"user32.dll\")] static extern bool SetForegroundWindow(IntPtr h);\n  [DllImport(\"user32.dll\")] static extern bool ShowWindow(IntPtr h, int c);\n  [DllImport(\"user32.dll\")] static extern bool SetCursorPos(int x, int y);\n  [DllImport(\"user32.dll\")] static extern bool GetCursorPos(out POINT p);\n  [DllImport(\"user32.dll\")] static extern short GetAsyncKeyState(int vk);\n  [DllImport(\"user32.dll\")] static extern uint SendInput(uint n, INPUT[] i, int size);\n  [DllImport(\"dwmapi.dll\")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);\n  [DllImport(\"user32.dll\")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);\n  [DllImport(\"user32.dll\")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);\n\n  static string needle;\n  static IntPtr found;\n  static string foundTitle;\n  static EnumProc cb = new EnumProc(Collect);\n\n  public static void Init() {\n    try {\n      if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();\n    } catch (Exception) {\n      try { SetProcessDPIAware(); } catch (Exception) { }\n    }\n  }\n\n  public static double Scale() {\n    try { return GetDpiForSystem() / 96.0; } catch (Exception) { return 1.0; }\n  }\n\n  static string TitleOf(IntPtr h) {\n    StringBuilder sb = new StringBuilder(512);\n    GetWindowText(h, sb, 512);\n    return sb.ToString();\n  }\n\n  static bool Usable(IntPtr h, string sub, out string title) {\n    title = null;\n    if (!IsWindowVisible(h) || IsIconic(h)) return false;\n    string t = TitleOf(h);\n    if (t.Length == 0) return false;\n    if (t.IndexOf(sub, StringComparison.OrdinalIgnoreCase) < 0) return false;\n    RECT r;\n    if (!GetWindowRect(h, out r) || r.Right - r.Left < 2 || r.Bottom - r.Top < 2) return false;\n    title = t;\n    return true;\n  }\n\n  static bool Collect(IntPtr h, IntPtr l) {\n    string t;\n    if (Usable(h, needle, out t)) { found = h; foundTitle = t; return false; }\n    return true;\n  }\n\n  [DllImport(\"user32.dll\")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);\n  [DllImport(\"dwmapi.dll\", EntryPoint = \"DwmGetWindowAttribute\")] static extern int DwmGetInt(IntPtr h, int a, out int v, int size);\n  public static string[] ListWindows() {\n    System.Collections.Generic.List<string> list = new System.Collections.Generic.List<string>();\n    EnumProc p = delegate(IntPtr h, IntPtr l) {\n      if (!IsWindowVisible(h)) return true;\n      string t = TitleOf(h);\n      if (t.Length == 0) return true;\n      int cloaked = 0;\n      if (DwmGetInt(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;\n      uint pid; GetWindowThreadProcessId(h, out pid);\n      list.Add(h.ToInt64() + \"\\t\" + pid + \"\\t\" + (IsIconic(h) ? 1 : 0) + \"\\t\" + t.Replace('\\t', ' '));\n      return true;\n    };\n    EnumWindows(p, IntPtr.Zero);\n    return list.ToArray();\n  }\n\n  public static string FindWindow(string sub, out IntPtr hwnd) {\n    needle = sub; found = IntPtr.Zero; foundTitle = null;\n    string t;\n    IntPtr fg = GetForegroundWindow();\n    if (fg != IntPtr.Zero && Usable(fg, sub, out t)) { hwnd = fg; return t; }\n    EnumWindows(cb, IntPtr.Zero);\n    hwnd = found;\n    return foundTitle;\n  }\n\n  public static bool FrameRect(IntPtr h, out int l, out int t, out int r, out int b) {\n    RECT rc = new RECT();\n    int hr = -1;\n    try { hr = DwmGetWindowAttribute(h, 9, out rc, Marshal.SizeOf(typeof(RECT))); } catch (Exception) { hr = -1; }\n    if (hr != 0) {\n      if (!GetWindowRect(h, out rc)) { l = 0; t = 0; r = 0; b = 0; return false; }\n    }\n    l = rc.Left; t = rc.Top; r = rc.Right; b = rc.Bottom;\n    return true;\n  }\n\n  [DllImport(\"user32.dll\")] static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);\n  [DllImport(\"user32.dll\", CharSet=CharSet.Unicode, EntryPoint=\"GetClassNameW\")] static extern int ClassNameRaw(IntPtr h, System.Text.StringBuilder s, int n);\n  [DllImport(\"oleacc.dll\")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);\n\n  static string ClassOf(IntPtr h) { var s = new System.Text.StringBuilder(128); ClassNameRaw(h, s, 128); return s.ToString(); }\n\n  // Chromium and Electron build their accessibility tree only once a client asks\n  // for it: ask every renderer child window. Returns false for other toolkits.\n  public static bool WakeChromium(long top) {\n    IntPtr h = new IntPtr(top);\n    if (!ClassOf(h).StartsWith(\"Chrome_\")) return false;\n    EnumChildWindows(h, delegate(IntPtr c, IntPtr x) {\n      if (ClassOf(c) == \"Chrome_RenderWidgetHostHWND\") {\n        object o; Guid iid = new Guid(\"618736e0-3c3d-11cf-810c-00aa00389b71\");\n        try { AccessibleObjectFromWindow(c, 0xFFFFFFFC, ref iid, out o); } catch (Exception) { }\n      }\n      return true;\n    }, IntPtr.Zero);\n    return true;\n  }\n\n  public static long ForegroundHandle() { return GetForegroundWindow().ToInt64(); }\n\n  public static string ForegroundTitle() {\n    IntPtr h = GetForegroundWindow();\n    return h == IntPtr.Zero ? \"\" : TitleOf(h);\n  }\n\n  public static bool Focus(IntPtr h) {\n    if (IsIconic(h)) ShowWindow(h, 9);\n    return SetForegroundWindow(h);\n  }\n\n  public static void Capture(int x, int y, int w, int h, string path) {\n    using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {\n      using (Graphics g = Graphics.FromImage(bmp)) {\n        g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);\n      }\n      WriteRaw(bmp, path);\n    }\n  }\n\n  public static void WriteRaw(Bitmap bmp, string path) {\n    int w = bmp.Width;\n    int hh = bmp.Height;\n    BitmapData d = bmp.LockBits(new Rectangle(0, 0, w, hh), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);\n    try {\n      int stride = Math.Abs(d.Stride);\n      byte[] buf = new byte[stride * hh];\n      Marshal.Copy(d.Scan0, buf, 0, buf.Length);\n      using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write)) {\n        fs.Write(BitConverter.GetBytes(w), 0, 4);\n        fs.Write(BitConverter.GetBytes(hh), 0, 4);\n        fs.Write(BitConverter.GetBytes(stride), 0, 4);\n        fs.Write(buf, 0, buf.Length);\n      }\n    } finally { bmp.UnlockBits(d); }\n  }\n\n  public static string CaptureWindow(IntPtr h, string path, out bool wasMinimized, out bool restored) {\n    // PrintWindow renders the window surface even when another window covers it. A minimized\n    // window is restored WITHOUT activating it (SW_SHOWNOACTIVATE) and minimized again right\n    // after the capture, so the user never sees it pop up.\n    wasMinimized = IsIconic(h);\n    restored = false;\n    if (wasMinimized) {\n      ShowWindow(h, 4);\n      SetWindowPos(h, new IntPtr(1), 0, 0, 0, 0, 0x0043);\n      Thread.Sleep(120);\n      restored = true;\n    }\n    int l = 0, t = 0, r = 0, b = 0;\n    if (!FrameRect(h, out l, out t, out r, out b)) {\n      if (wasMinimized) ShowWindow(h, 6);\n      return \"no_frame\";\n    }\n    int w = r - l;\n    int hh = b - t;\n    if (w < 2 || hh < 2) {\n      if (wasMinimized) ShowWindow(h, 6);\n      return \"empty\";\n    }\n    // PrintWindow draws from the GetWindowRect origin, which includes invisible resize borders;\n    // render that whole rect and keep the visible (DWM) part, so pixel (0,0) is really at (l,t).\n    RECT wr;\n    if (!GetWindowRect(h, out wr)) { wr.Left = l; wr.Top = t; wr.Right = r; wr.Bottom = b; }\n    string err = \"\";\n    using (Bitmap full = new Bitmap(Math.Max(w, wr.Right - wr.Left), Math.Max(hh, wr.Bottom - wr.Top), PixelFormat.Format32bppArgb)) {\n      using (Graphics g = Graphics.FromImage(full)) {\n        IntPtr hdc = g.GetHdc();\n        try {\n          if (!PrintWindow(h, hdc, 2)) err = \"print_failed\";\n        } finally {\n          g.ReleaseHdc(hdc);\n        }\n      }\n      Rectangle keep = new Rectangle(Math.Max(0, l - wr.Left), Math.Max(0, t - wr.Top), w, hh);\n      keep.Intersect(new Rectangle(0, 0, full.Width, full.Height));\n      using (Bitmap bmp = full.Clone(keep, full.PixelFormat)) WriteRaw(bmp, path);\n    }\n    if (wasMinimized) ShowWindow(h, 6);\n    return err;\n  }\n\n  [DllImport(\"user32.dll\")] static extern bool GetClientRect(IntPtr h, out RECT r);\n  [DllImport(\"user32.dll\")] static extern bool ClientToScreen(IntPtr h, ref POINT p);\n  // Client area in screen pixels - the origin of crop and of screen_act x/y with an hwnd.\n  public static string ClientBox(IntPtr h, bool activate, out int x, out int y, out int w, out int hh) {\n    x = 0; y = 0; w = 0; hh = 0;\n    if (IsIconic(h)) return \"the window is minimized; restore it first\";\n    if (activate) SetForegroundWindow(h);\n    RECT r; POINT p = new POINT();\n    if (!GetClientRect(h, out r) || !ClientToScreen(h, ref p)) return \"no window has this hwnd\";\n    x = p.X; y = p.Y; w = r.Right - r.Left; hh = r.Bottom - r.Top;\n    return \"\";\n  }\n\n  public static string WindowTitle(IntPtr h) {\n    return TitleOf(h);\n  }\n\n  static void Send(INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }\n\n  static INPUT Mouse(uint flags, uint data) {\n    INPUT i = new INPUT();\n    i.type = 0;\n    i.u.mi.dwFlags = flags;\n    i.u.mi.mouseData = data;\n    return i;\n  }\n\n  static INPUT Key(ushort vk, ushort scan, uint flags) {\n    INPUT i = new INPUT();\n    i.type = 1;\n    i.u.ki.wVk = vk;\n    i.u.ki.wScan = scan;\n    i.u.ki.dwFlags = flags;\n    return i;\n  }\n\n  static bool Extended(int vk) {\n    return vk == 0x21 || vk == 0x22 || vk == 0x23 || vk == 0x24 || (vk >= 0x25 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C;\n  }\n\n  public static void MoveTo(int x, int y) { SetCursorPos(x, y); }\n\n  public static void Drag(int x1, int y1, int x2, int y2, int button, int steps, int hold) {\n    uint down = button == 2 ? 0x0008u : 0x0002u;\n    uint up = button == 2 ? 0x0010u : 0x0004u;\n    if (steps < 2) steps = 2;\n    SetCursorPos(x1, y1);\n    Thread.Sleep(60);\n    Send(new INPUT[] { Mouse(0x0001u, 0), Mouse(down, 0) });\n    try {\n      Thread.Sleep(hold);\n      for (int i = 1; i <= steps; i++) {\n        int cx; int cy; bool esc;\n        Cursor(out cx, out cy, out esc);\n        if (esc) break;\n        SetCursorPos(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps);\n        Send(new INPUT[] { Mouse(0x0001u, 0) });\n        Thread.Sleep(16);\n      }\n      Thread.Sleep(60);\n    } finally {\n      Send(new INPUT[] { Mouse(up, 0) });\n    }\n  }\n\n  public static void Click(int x, int y, int button, int count) {\n    SetCursorPos(x, y);\n    Thread.Sleep(30);\n    uint down = button == 2 ? 0x0008u : 0x0002u;\n    uint up = button == 2 ? 0x0010u : 0x0004u;\n    for (int i = 0; i < count; i++) {\n      Send(new INPUT[] { Mouse(down, 0), Mouse(up, 0) });\n      if (i + 1 < count) Thread.Sleep(40);\n    }\n  }\n\n  public static void Wheel(int dx, int dy) {\n    if (dy != 0) Send(new INPUT[] { Mouse(0x0800u, unchecked((uint)dy)) });\n    if (dx != 0) Send(new INPUT[] { Mouse(0x1000u, unchecked((uint)dx)) });\n  }\n\n  public static void KeyChord(int[] vks) {\n    List<INPUT> list = new List<INPUT>();\n    for (int i = 0; i < vks.Length; i++) list.Add(Key((ushort)vks[i], 0, Extended(vks[i]) ? 1u : 0u));\n    for (int i = vks.Length - 1; i >= 0; i--) list.Add(Key((ushort)vks[i], 0, Extended(vks[i]) ? 3u : 2u));\n    Send(list.ToArray());\n  }\n\n  public static void TypeText(string s) {\n    int n = 0;\n    foreach (char c in s) {\n      if (c == '\\r') continue;\n      if (c == '\\n') { KeyChord(new int[] { 0x0D }); continue; }\n      if (c == '\\t') { KeyChord(new int[] { 0x09 }); continue; }\n      Send(new INPUT[] { Key(0, c, 4u), Key(0, c, 6u) });\n      n++;\n      if ((n & 31) == 0) Thread.Sleep(5);\n    }\n  }\n\n  public static void Cursor(out int x, out int y, out bool esc) {\n    POINT p;\n    GetCursorPos(out p);\n    x = p.X; y = p.Y;\n    esc = (GetAsyncKeyState(0x1B) & 0x8000) != 0;\n  }\n}\n'@\nAdd-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition $csharp\n$ocr = $true\n$ocrError = ''\n$ocrHelper = @'\nparam([string]$x, [string]$y, [string]$w, [string]$h, [string]$max, [string]$img)\n$ErrorActionPreference = \"Stop\"\n[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)\ntry {\n  Add-Type -AssemblyName System.Runtime.WindowsRuntime\n  $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]\n  $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]\n  $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]\n  $asTask = @([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation?1' })[0]\n  function Await($op, [type]$type) { $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $null = $task.Wait(-1); $task.Result }\n  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()\n  if ($null -eq $engine) { throw \"no OCR language pack is installed\" }\n  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($img)) ([Windows.Storage.StorageFile])\n  $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])\n  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])\n  $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])\n  $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])\n  $stream.Dispose()\n  $lines = @($result.Lines | Select-Object -First ([int]$max) | ForEach-Object {\n    $rects = @($_.Words | ForEach-Object { $_.BoundingRect })\n    $l = ($rects | ForEach-Object { $_.X } | Measure-Object -Minimum).Minimum\n    $t = ($rects | ForEach-Object { $_.Y } | Measure-Object -Minimum).Minimum\n    $r = ($rects | ForEach-Object { $_.X + $_.Width } | Measure-Object -Maximum).Maximum\n    $bt = ($rects | ForEach-Object { $_.Y + $_.Height } | Measure-Object -Maximum).Maximum\n    @{ x = [int]$l + [int]$x; y = [int]$t + [int]$y; w = [int]($r - $l); h = [int]($bt - $t); c = 80; t = $_.Text }\n  })\n  Write-Output (\"available \" + (ConvertTo-Json -InputObject $lines -Compress))\n} catch {\n  Write-Output (\"unavailable \" + $_.Exception.Message)\n}\n'@\nfunction Run-Ocr {\n  param([int]$x, [int]$y, [int]$w, [int]$h, [int]$max, [string]$img)\n  $script = Join-Path $env:TEMP ('venira-ocr-' + [guid]::NewGuid().ToString('N') + '.ps1')\n  $result = Join-Path $env:TEMP ('venira-ocr-' + [guid]::NewGuid().ToString('N') + '.txt')\n  Set-Content -Path $script -Value $ocrHelper -Encoding ASCII\n  $proc = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$script,$x,$y,$w,$h,$max,('\"' + $img + '\"')) -PassThru -WindowStyle Hidden -RedirectStandardOutput $result\n  $sw = [Diagnostics.Stopwatch]::StartNew()\n  while (-not $proc.HasExited -and $sw.ElapsedMilliseconds -lt 25000) { Start-Sleep -Milliseconds 300 }\n  if (-not $proc.HasExited) { try { $proc.Kill() } catch { } }\n  $out = ''\n  if (Test-Path $result) { $out = (Get-Content $result -Raw -Encoding UTF8).Trim() }\n  Remove-Item $script, $result -ErrorAction SilentlyContinue\n  return $out\n}\n[W]::Init()\nAdd-Type -AssemblyName System.Windows.Forms\nAdd-Type -AssemblyName System.Drawing\n$uia = $true\ntry { Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes } catch { $uia = $false }\ntry { Add-Type -AssemblyName WindowsBase } catch { }\n\nfunction Send($obj) {\n  [Console]::Out.WriteLine((ConvertTo-Json -InputObject $obj -Compress -Depth 5))\n  [Console]::Out.Flush()\n}\nfunction B64([string]$s) {\n  if ([string]::IsNullOrEmpty($s)) { return '' }\n  return $utf8.GetString([Convert]::FromBase64String($s))\n}\nfunction Get-Monitors {\n  $all = @([System.Windows.Forms.Screen]::AllScreens)\n  $ordered = @($all | Where-Object { $_.Primary }) + @($all | Where-Object { -not $_.Primary })\n  $list = @()\n  $i = 0\n  foreach ($s in $ordered) {\n    $list += ,@{ index = $i; x = $s.Bounds.X; y = $s.Bounds.Y; width = $s.Bounds.Width; height = $s.Bounds.Height; primary = [bool]$s.Primary }\n    $i++\n  }\n  return ,$list\n}\nfunction Get-Element([double]$x, [double]$y, $aid, [int64]$hwnd) {\n  if (-not $uia) { return $null }\n  $el = $null\n  $by = ''\n  # 1) the exact control: the same automation id inside the same window. FromRuntimeId is not\n  # usable here (it throws on most controls), the automation id is the stable identity.\n  if ($aid -and $aid.Length -gt 0) {\n    if ($hwnd -eq 0) { $hwnd = [W]::ForegroundHandle() }\n    if ($hwnd -ne 0) {\n      try {\n        $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)\n        $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, [string]$aid)\n        $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)\n        if ($null -ne $el) { $by = 'aid' }\n      } catch { $el = $null }\n    }\n  }\n  # 2) whatever sits under the click point\n  if ($null -eq $el) {\n    try { $el = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($x, $y)) } catch { $el = $null }\n    if ($null -ne $el) { $by = 'point' }\n  }\n  if ($null -eq $el) { return $null }\n  try {\n    $name = [string]$el.Current.Name\n    $role = ([string]$el.Current.ControlType.ProgrammaticName).Replace('ControlType.', '')\n    $id = ''\n    try { $id = [string]$el.Current.AutomationId } catch { $id = '' }\n    $hw = 0\n    try { $hw = [int64]$el.Current.NativeWindowHandle } catch { $hw = 0 }\n    return @{ name = $name; role = $role; aid = $id; hwnd = $hw; by = $by; el = $el }\n  } catch { return $null }\n}\nfunction Same-Label([string]$a, [string]$b) {\n  $sep = [char[]]@(' ', [char]9, [char]10, [char]13)\n  $x = [string]::Join(' ', $a.Split($sep, [StringSplitOptions]::RemoveEmptyEntries)).ToLower()\n  $y = [string]::Join(' ', $b.Split($sep, [StringSplitOptions]::RemoveEmptyEntries)).ToLower()\n  if ($x.Length -gt 40) { $x = $x.Substring(0, 40).Trim() }\n  if ($y.Length -gt 40) { $y = $y.Substring(0, 40).Trim() }\n  return ($x -eq $y)\n}\nfunction Resolve-ByPoint($hit, [string]$role, [string]$name) {\n  # the control under the point must be the one the agent saw: same role and same name, the deepest element or an ancestor up to 3 levels (a Button wraps its Text)\n  $cur = $hit.el\n  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker\n  for ($i = 0; $i -lt 4 -and $null -ne $cur; $i++) {\n    try {\n      $r = ([string]$cur.Current.ControlType.ProgrammaticName).Replace('ControlType.', '')\n      $n = [string]$cur.Current.Name\n      $okName = if ($name.Length -eq 0) { $i -eq 0 } else { Same-Label $n $name }\n      if ($r -eq $role -and $okName) { return @{ name = $n; role = $r; aid = ''; hwnd = 0; by = 'point'; el = $cur } }\n      $cur = $walker.GetParent($cur)\n    } catch { return $null }\n  }\n  return $null\n}\nfunction Get-Controls([int64]$hwnd, [int]$budget, [int]$max) {\n  if (-not $uia) { throw '[screen_unsupported] UI Automation is not available on this host' }\n  $sw = [Diagnostics.Stopwatch]::StartNew()\n  if ($hwnd -eq 0) { $hwnd = [W]::ForegroundHandle() }\n  if ($hwnd -eq 0) { return @() }\n  $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)\n  $ct = [System.Windows.Automation.ControlType]\n  $prop = [System.Windows.Automation.AutomationElement]::ControlTypeProperty\n  $types = @($ct::Button, $ct::CheckBox, $ct::ComboBox, $ct::Edit, $ct::Hyperlink, $ct::ListItem, $ct::MenuItem, $ct::RadioButton, $ct::Slider, $ct::Spinner, $ct::SplitButton, $ct::TabItem, $ct::TreeItem, $ct::DataItem)\n  $conds = @()\n  foreach ($t in $types) { $conds += New-Object System.Windows.Automation.PropertyCondition($prop, $t) }\n  $anyType = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conds)\n  $visible = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)\n  $enabled = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsEnabledProperty, $true)\n  $cond = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($anyType, $visible, $enabled))\n  $cr = New-Object System.Windows.Automation.CacheRequest\n  $cr.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::NameProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::AutomationIdProperty)\n  $cr.Add([System.Windows.Automation.AutomationElement]::ControlTypeProperty)\n  $scope = $cr.Activate()\n  try { $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) } finally { $scope.Dispose() }\n  $out = New-Object System.Collections.ArrayList\n  foreach ($e in $nodes) {\n    if ($sw.ElapsedMilliseconds -gt $budget) { break }\n    try {\n      $r = $e.Cached.BoundingRectangle\n      if ($r.IsEmpty -or $r.Width -lt 4 -or $r.Height -lt 4) { continue }\n      $role = ([string]$e.Cached.ControlType.ProgrammaticName).Replace('ControlType.', '')\n      $rt = @()\n      try { $rt = @($e.GetRuntimeId()) } catch { $rt = @() }\n      [void]$out.Add(@{ x1 = [int]$r.Left; y1 = [int]$r.Top; x2 = [int]$r.Right; y2 = [int]$r.Bottom; name = [string]$e.Cached.Name; role = $role; rt = $rt; aid = [string]$e.Cached.AutomationId })\n    } catch { continue }\n    if ($out.Count -ge $max) { break }\n  }\n  return ,$out\n}\n\n# First scan of a Chromium window only triggers its accessibility tree, so wait\n# and rescan until the element count stops growing. Once per window.\n$woken = @{}\nfunction Get-ControlsAwake([int64]$hwnd, [int]$budget, [int]$max) {\n  if ($hwnd -eq 0) { $hwnd = [W]::ForegroundHandle() }\n  $chromium = $false\n  if ($hwnd -ne 0 -and -not $woken.ContainsKey($hwnd)) { $chromium = [W]::WakeChromium($hwnd) }\n  $els = Get-Controls $hwnd $budget $max\n  if (-not $chromium) { return ,$els }\n  for ($i = 0; $i -lt 3 -and $els.Count -lt $max; $i++) {\n    Start-Sleep -Milliseconds 400\n    $next = Get-Controls $hwnd $budget $max\n    if ($next.Count -le $els.Count) { break }\n    $els = $next\n  }\n  $woken[$hwnd] = $true\n  return ,$els\n}\n\nSend @{ ready = $true; scale = [W]::Scale(); uia = $uia; ocr = $ocr; ocr_error = $ocrError }\nwhile ($true) {\n  $line = [Console]::In.ReadLine()\n  if ($null -eq $line) { break }\n  if ($line.Trim().Length -eq 0) { continue }\n  $id = 0\n  try {\n    $req = $line | ConvertFrom-Json\n    $id = [int]$req.id\n    switch ($req.cmd) {\n      'ping' { Send @{ id = $id; ok = $true; scale = [W]::Scale(); monitors = (Get-Monitors) } }\n      'capture' {\n        $title = B64 $req.titleB64\n        $hwnd = [IntPtr]::Zero\n        $matched = $null\n        $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen\n        if ($title.Length -gt 0) {\n          $matched = [W]::FindWindow($title, [ref]$hwnd)\n          if ([string]::IsNullOrEmpty($matched)) { throw '[screen_target] no visible window has a title containing that text' }\n          [int]$l = 0; [int]$t = 0; [int]$r = 0; [int]$b = 0\n          [void][W]::FrameRect($hwnd, [ref]$l, [ref]$t, [ref]$r, [ref]$b)\n          $x = [Math]::Max($l, $vs.Left); $y = [Math]::Max($t, $vs.Top)\n          $w = [Math]::Min($r, $vs.Right) - $x; $h = [Math]::Min($b, $vs.Bottom) - $y\n        } else {\n          $mons = Get-Monitors\n          $idx = [int]$req.monitor\n          if ($idx -lt 0 -or $idx -ge $mons.Count) { throw \"[screen_target] monitor index $idx does not exist (found $($mons.Count))\" }\n          $m = $mons[$idx]\n          $x = $m.x; $y = $m.y; $w = $m.width; $h = $m.height\n        }\n        if ($w -lt 2 -or $h -lt 2) { throw '[screen_target] the target area is empty' }\n        [W]::Capture([int]$x, [int]$y, [int]$w, [int]$h, [string]$req.path)\n        Send @{ id = $id; ok = $true; x = $x; y = $y; width = $w; height = $h; scale = [W]::Scale(); title = $matched; hwnd = [int64]$hwnd }\n      }\n      'capture_window' {\n        [IntPtr]$hw = [IntPtr]([int64]$req.hwnd)\n        if ($hw -eq [IntPtr]::Zero) { throw '[screen_target] capture_window needs an hwnd' }\n        [bool]$wm = $false\n        [bool]$rs = $false\n        $err = [W]::CaptureWindow($hw, [string]$req.path, [ref]$wm, [ref]$rs)\n        if ($err -ne '') { throw \"[screen_window_capture_unsupported] the window surface could not be rendered ($err)\" }\n        [int]$l = 0; [int]$t = 0; [int]$r = 0; [int]$b = 0\n        [void][W]::FrameRect($hw, [ref]$l, [ref]$t, [ref]$r, [ref]$b)\n        Send @{ id = $id; ok = $true; x = $l; y = $t; width = ($r - $l); height = ($b - $t); scale = [W]::Scale(); title = [W]::WindowTitle($hw); hwnd = [int64]$req.hwnd; was_minimized = $wm; restored = $rs }\n      }\n      'windows' {\n        $names = @{}\n        Get-Process | ForEach-Object { $names[[int]$_.Id] = $_.ProcessName }\n        $wins = @([W]::ListWindows() | ForEach-Object {\n          $p = $_.Split([char]9)\n          @{ hwnd = [int64]$p[0]; pid = [int]$p[1]; process = [string]$names[[int]$p[1]]; minimized = ($p[2] -eq '1'); title = $p[3] }\n        })\n        Send @{ id = $id; ok = $true; windows = $wins }\n      }\n      'a11y' {\n        $els = Get-ControlsAwake ([int64]$req.hwnd) ([int]$req.budget) ([int]$req.max)\n        Send @{ id = $id; ok = $true; elements = @($els) }\n      }\n      'ocr' {\n        $out = Run-Ocr ([int]$req.x) ([int]$req.y) ([int]$req.w) ([int]$req.h) ([int]$req.max) $(if ($req.path) { [string]$req.path } else { '-' })\n        if ($out.StartsWith('available ')) {\n          $json = $out.Substring(10)\n          $lines = $json | ConvertFrom-Json\n          Send @{ id = $id; ok = $true; lines = @($lines) }\n        } else {\n          Send @{ id = $id; ok = $false; error = ('ocr_unavailable: ' + ($out -replace '^unavailable ', '')) }\n        }\n      }\n      'probe' {\n        $el = Get-Element ([double]$req.x) ([double]$req.y) ([string]$req.aid) ([int64]$req.hwnd)\n        if ($null -eq $el) { Send @{ id = $id; ok = $false; error = 'probe_unresolved' } }\n        else { Send @{ id = $id; ok = $true; name = $el.name; role = $el.role; aid = $el.aid; hwnd = $el.hwnd; by = $el.by } }\n      }\n      'invoke' {\n        $el = Get-Element ([double]$req.x) ([double]$req.y) ([string]$req.aid) ([int64]$req.hwnd)\n        if ($null -ne $el -and $el.by -eq 'point') { $el = Resolve-ByPoint $el ([string]$req.role) (B64 ([string]$req.nameB64)) }\n        if ($null -eq $el) { Send @{ id = $id; ok = $false; error = 'element_unresolved' } }\n        else {\n          $applied = $false\n          $pattern = [string]$req.pattern\n          try {\n            $ae = $el.el\n            if ($pattern -eq 'invoke') {\n              $p = $ae.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)\n              $p.Invoke()\n              $applied = $true\n            } elseif ($pattern -eq 'toggle') {\n              $p = $ae.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)\n              $p.Toggle()\n              $applied = $true\n            } elseif ($pattern -eq 'select') {\n              $p = $ae.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)\n              $p.Select()\n              $applied = $true\n            } elseif ($pattern -eq 'value') {\n              $p = $ae.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)\n              $p.SetValue((B64 ([string]$req.valueB64)))\n              $applied = $true\n            }\n          } catch { $applied = $false }\n          Send @{ id = $id; ok = $true; applied = $applied; pattern = $pattern; by = $el.by }\n        }\n      }\n      'click' { [W]::Click([int]$req.x, [int]$req.y, [int]$req.button, [int]$req.count); Send @{ id = $id; ok = $true } }\n      'move' { [W]::MoveTo([int]$req.x, [int]$req.y); Send @{ id = $id; ok = $true } }\n      'drag' { [W]::Drag([int]$req.x, [int]$req.y, [int]$req.x2, [int]$req.y2, [int]$req.button, [int]$req.steps, [int]$req.hold); Send @{ id = $id; ok = $true } }\n      'type' { [W]::TypeText((B64 $req.textB64)); Send @{ id = $id; ok = $true } }\n      'keys' { $vks = [int[]]@($req.vks); [W]::KeyChord($vks); Send @{ id = $id; ok = $true } }\n      'wheel' { [W]::Wheel([int]$req.dx, [int]$req.dy); Send @{ id = $id; ok = $true } }\n      'focus' {\n        $ft = B64 $req.titleB64\n        $fh = [IntPtr]::Zero\n        $fm = [W]::FindWindow($ft, [ref]$fh)\n        $did = $false\n        if (-not [string]::IsNullOrEmpty($fm)) { $did = [W]::Focus($fh) }\n        Send @{ id = $id; ok = $true; focused = $did; title = $fm }\n      }\n      'foreground' { Send @{ id = $id; ok = $true; title = [W]::ForegroundTitle() } }\n      'cursor' {\n        [int]$cx = 0; [int]$cy = 0; [bool]$esc = $false\n        [W]::Cursor([ref]$cx, [ref]$cy, [ref]$esc)\n        Send @{ id = $id; ok = $true; x = $cx; y = $cy; esc = $esc }\n      }\n      'client_rect' {\n        [IntPtr]$hw = [IntPtr]([int64]$req.hwnd)\n        [int]$cx = 0; [int]$cy = 0; [int]$cw = 0; [int]$ch = 0\n        $err = [W]::ClientBox($hw, [bool]$req.activate, [ref]$cx, [ref]$cy, [ref]$cw, [ref]$ch)\n        if ($err -ne '') { throw \"[screen_target] $err\" }\n        Send @{ id = $id; ok = $true; x = $cx; y = $cy; width = $cw; height = $ch }\n      }\n      default { throw \"unknown worker command\" }\n    }\n  } catch {\n    Send @{ id = $id; ok = $false; error = [string]$_.Exception.Message }\n  }\n}";
 
 
 
@@ -2131,6 +2208,7 @@ class WindowsBackend implements ScreenBackend {
   private async captureWindow(hwnd: number): Promise<CaptureTarget> {
     const reply = await this.request("capture_window", { hwnd: Math.round(hwnd), path: this.rawFile }, 20000);
     const target = await this.readFrame(reply, true);
+    target.hwnd ??= Math.round(hwnd);
     if (!isBlankSurface(target.raster)) return target;
     const title = typeof reply.title === "string" ? reply.title : "";
     if (!title) {
@@ -2193,6 +2271,11 @@ class WindowsBackend implements ScreenBackend {
     }));
   }
   private ocrUnavailable = false;
+  async clientRect(hwnd: number, activate: boolean): Promise<{ x: number; y: number; width: number; height: number }> {
+    const r = await this.request("client_rect", { hwnd: Math.round(hwnd), activate }, 10000);
+    return { x: Number(r.x), y: Number(r.y), width: Number(r.width), height: Number(r.height) };
+  }
+
   async listWindows(): Promise<WindowInfo[]> {
     const reply = await this.request("windows", {}, 15000);
     return Array.isArray(reply.windows) ? (reply.windows as WindowInfo[]) : [];
@@ -2903,7 +2986,7 @@ export function disposeScreenBackend(): void {
 
 type Box = [number, number, number, number];
 
-const DEFAULTS = { confidence: 0.3, iou: 0.45, maxElements: 75, outW: 1280, quality: 80 };
+const DEFAULTS = { confidence: 0.3, iou: 0.45, maxElements: 75, outW: 1920, quality: 80 };
 const A11Y_BUDGET_MS = 2500;
 const UNCHANGED_BELOW_PERCENT = 0.2;
 const SPARSE_A11Y = 6;
@@ -3020,7 +3103,24 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
 
     // 1) region: the whole capture, or a crop / zoom in GLOBAL physical pixels
     let box: Box | null = null;
-    if (options.zoomElementId !== undefined) {
+    // Client space: every reported coordinate is relative to this window's client origin.
+    let client: { hwnd: number; x: number; y: number } | null = null;
+    if (options.crop || options.clientSpace) {
+      if (options.crop && (options.cropBox || options.zoomElementId !== undefined || options.imagePath)) {
+        return failedScan("[screen_bad_region] crop cannot be combined with crop_box, zoom_element_id or image_path.", started);
+      }
+      const hwnd = options.hwnd ?? target.hwnd;
+      if (!hwnd || !backend.clientRect) return failedScan("[screen_target] crop needs a window (hwnd, process or window_title) on Windows.", started);
+      const r = await backend.clientRect(hwnd, false);
+      client = { hwnd, x: r.x, y: r.y };
+      const c = options.crop ?? { x: 0, y: 0, w: r.width, h: r.height };
+      const x1 = clampInt(c.x, 0, r.width);
+      const y1 = clampInt(c.y, 0, r.height);
+      const x2 = clampInt(c.x + c.w, 0, r.width);
+      const y2 = clampInt(c.y + c.h, 0, r.height);
+      if (x2 - x1 < 4 || y2 - y1 < 4) return failedScan("[screen_bad_region] the crop area is outside the window's client area (" + r.width + "x" + r.height + ").", started);
+      box = [r.x + x1, r.y + y1, r.x + x2, r.y + y2];
+    } else if (options.zoomElementId !== undefined) {
       const el = sessionState.lastElements.get(options.zoomElementId);
       if (!el) return failedScan("[screen_unknown_element] element " + options.zoomElementId + " is not in the last capture; run screen_inspect first.", started);
       box = [el.box[0] - ZOOM_PADDING, el.box[1] - ZOOM_PADDING, el.box[2] + ZOOM_PADDING, el.box[3] + ZOOM_PADDING];
@@ -3042,6 +3142,8 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
     }
 
     // 2) visual diff against the previous capture
+    const shiftX = client?.x ?? 0;
+    const shiftY = client?.y ?? 0;
     const thumb = grayThumb(region);
     const previous = sessionState.lastGray;
     const diffPercent = previous ? thumbDiffPercent(previous, thumb) : 100;
@@ -3052,8 +3154,9 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
       title: target.title,
       width: region.width,
       height: region.height,
-      offsetX: regionX,
-      offsetY: regionY,
+      offsetX: regionX - shiftX,
+      offsetY: regionY - shiftY,
+      ...(client ? { coordSpace: "client" as const, hwnd: client.hwnd } : {}),
       scaleFactor: target.scaleFactor,
       diffPercent: Math.round(diffPercent * 10) / 10,
       unchanged,
@@ -3064,7 +3167,7 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
       return {
         ok: true,
         ...base,
-        elements: options.diffElements ? [] : cached,
+        elements: options.diffElements ? [] : shiftElements(cached, shiftX, shiftY),
         ...(options.diffElements ? { diff: { total: cached.length, added: [], changed: [], removed: [] } } : {}),
         detector: "none",
         elapsedMs: Date.now() - started,
@@ -3136,6 +3239,7 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
       snapId,
       targetKey: snapKey,
       hwnd: target.hwnd,
+      ...(client ? { space: "client" as const } : {}),
       elements: elements.map((e) => ({ id: e.id, label: e.label, role: e.role, automationId: e.automationId })),
     });
     while (sessionState.snaps.size > 8) {
@@ -3169,13 +3273,17 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
     // 4) marked-up image (skipped for internal no-image polls)
     const local = elements.map((e) => ({ ...e, box: [e.box[0] - regionX, e.box[1] - regionY, e.box[2] - regionX, e.box[3] - regionY] as Box }));
     const maxW = clampInt(options.maxOutputWidth ?? DEFAULTS.outW, 160, 4096);
-    const outW = box ? Math.min(maxW, region.width * 2) : Math.min(maxW, region.width);
+    // A client crop is 1:1: no resampling, and PNG keeps small text exact.
+    const outW = options.crop ? region.width : box && !client ? Math.min(maxW, region.width * 2) : Math.min(maxW, region.width);
+    const click = options.noImage ? null : await lastClickPoint(backend);
     let rendered = options.noImage ? null : renderMarked(region, local, {
       outW,
       quality: clampInt(options.jpegQuality ?? DEFAULTS.quality, 10, 100),
-      gridStep: options.gridStep ?? 0,
-      originX: regionX,
-      originY: regionY,
+      grid: options.grid !== false,
+      originX: regionX - shiftX,
+      originY: regionY - shiftY,
+      png: Boolean(options.crop),
+      mark: click ? [click[0] - regionX, click[1] - regionY] : undefined,
       ruler: options.ruler !== false,
     });
     // ASCII Vision: when requested (explicit flag or VENIRA_TEXT_ONLY_VISION=1) render the
@@ -3183,7 +3291,7 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
     const asciiWanted = options.ascii === true || envFlag("VENIRA_TEXT_ONLY_VISION", false);
     let ascii: ReturnType<typeof asciiRender> | null = null;
     if (asciiWanted) {
-      ascii = asciiRender(region, elements, regionX, regionY, {
+      ascii = asciiRender(region, shiftElements(elements, shiftX, shiftY), regionX - shiftX, regionY - shiftY, {
         asciiWidth: options.asciiWidth,
         edgeThreshold: options.edgeThreshold,
         includeColors: options.includeColors,
@@ -3195,8 +3303,17 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
       ok: true,
       ...base,
       snap_id: snapId,
-      elements: diff ? [] : elements,
-      ...(diff ? { diff } : {}),
+      elements: diff ? [] : shiftElements(elements, shiftX, shiftY),
+      ...(diff
+        ? {
+            diff: {
+              total: diff.total,
+              added: shiftElements(diff.added, shiftX, shiftY),
+              changed: shiftElements(diff.changed, shiftX, shiftY),
+              removed: shiftElements(diff.removed, shiftX, shiftY),
+            },
+          }
+        : {}),
       ...(diffBaseline ? { diff_baseline: true } : {}),
       detector,
       ...(rendered
@@ -3417,7 +3534,19 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
     return fail(messageOf(error));
   }
   try {
-    if (options.windowTitle && backend.focus) {
+    const hasPoint = options.actions.some((a) =>
+      a.type === "drag"
+        ? (a.elementId === undefined && a.x !== undefined) || (a.toElementId === undefined && a.toX !== undefined)
+        : (a.type === "click" || a.type === "double_click" || a.type === "right_click") && a.elementId === undefined && a.x !== undefined);
+    if (!options.hwnd && hasPoint && resolveSnapshot(options.snapId)?.space === "client") {
+      return fail("[screen_coord_space] that snapshot is in window client coordinates: pass its hwnd with x/y.");
+    }
+    let origin: { x: number; y: number } | undefined;
+    if (options.hwnd) {
+      if (!backend.clientRect) return fail("[screen_unsupported] hwnd needs the Windows backend.");
+      origin = await backend.clientRect(options.hwnd, true);
+      await sleep(150);
+    } else if (options.windowTitle && backend.focus) {
       const focused = await backend.focus(options.windowTitle);
       if (!focused) warnings.push("could not focus a window titled \"" + options.windowTitle + "\"; actions go to whatever is in front.");
       await sleep(150);
@@ -3443,6 +3572,7 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
         for (;;) {
           lastScan = await inspectScreenUI({
             windowTitle: options.windowTitle,
+            hwnd: options.hwnd,
             monitorIndex: options.monitorIndex,
             maxElements: 400,
             noImage: true,
@@ -3496,10 +3626,11 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
       }
       const stealth = options.stealth !== "off";
       if (action.type === "click" || action.type === "double_click" || action.type === "right_click") {
-        const point = pointFor(action.elementId, action.x, action.y);
+        const point = pointFor(action.elementId, action.x, action.y, origin);
         const target = action.elementId !== undefined ? sessionState.lastElements.get(action.elementId) : undefined;
         const how = await runClick(backend, action, point, target, stealth);
         cursor = point;
+        await rememberClick(backend, options.hwnd ?? sessionState.lastTargetHwnd, point);
         reports.push({ type: action.type, detail: (action.elementId !== undefined ? "element " + action.elementId + " " : "") + "at " + point[0] + "," + point[1] + " (" + how + ")" });
         await sleep(160);
       } else if (action.type === "drag") {
@@ -3510,12 +3641,13 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
           const staleTo = await checkStaleElement(backend, action.toElementId, warnings, snapTo?.elements.find((e) => e.id === action.toElementId));
           if (staleTo) return fail(staleTo);
         }
-        const from = pointFor(action.elementId, action.x, action.y);
-        const to = pointFor(action.toElementId, action.toX, action.toY);
+        const from = pointFor(action.elementId, action.x, action.y, origin);
+        const to = pointFor(action.toElementId, action.toX, action.toY, origin);
         const steps = clampInt(action.steps ?? 20, 2, 120);
         const holdMs = clampInt(action.holdMs ?? 120, 0, 3000);
         await backend.drag(from[0], from[1], to[0], to[1], { button: action.button === "right" ? 2 : 1, steps, holdMs });
         cursor = to;
+        await rememberClick(backend, options.hwnd ?? sessionState.lastTargetHwnd, to);
         reports.push({ type: "drag", detail: from[0] + "," + from[1] + " -> " + to[0] + "," + to[1] + " (" + steps + " steps, mouse)" });
         await sleep(200);
       } else if (action.type === "type") {
@@ -3581,7 +3713,12 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
     };
   }
   await sleep(300);
-  const after = await inspectScreenUI({ windowTitle: options.windowTitle, monitorIndex: options.monitorIndex });
+  const after = await inspectScreenUI({
+    windowTitle: options.windowTitle,
+    monitorIndex: options.monitorIndex,
+    hwnd: options.hwnd,
+    clientSpace: Boolean(options.hwnd),
+  });
   return {
     ...after,
     actions: reports,
@@ -3591,13 +3728,13 @@ export async function interactWithUI(options: InteractOptions): Promise<VisionSc
 }
 
 /** Resolve an element id (from the last capture) or explicit x,y into a global physical point. */
-function pointFor(elementId: number | undefined, x: number | undefined, y: number | undefined): [number, number] {
+function pointFor(elementId: number | undefined, x: number | undefined, y: number | undefined, origin?: { x: number; y: number }): [number, number] {
   if (elementId !== undefined) {
     const el = sessionState.lastElements.get(elementId);
     if (!el) throw new Error("[screen_unknown_element] element " + elementId + " is not in the last capture; run screen_inspect first.");
     return el.center;
   }
-  if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) return [Math.round(x), Math.round(y)];
+  if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) return [Math.round(x + (origin?.x ?? 0)), Math.round(y + (origin?.y ?? 0))];
   throw new Error("[screen_bad_target] give an elementId, or both x and y.");
 }
 
@@ -3647,6 +3784,7 @@ export function toVisionMap(result: VisionScanResult): Record<string, unknown> {
       : {}),
     ...(result.diff_baseline ? { diff_baseline: true } : {}),
     ...(result.snap_id ? { snap_id: result.snap_id } : {}),
+    ...(result.coordSpace ? { coord_space: result.coordSpace, hwnd: result.hwnd } : {}),
     elements: result.elements.map((e) => visionItem(e)),
     ...(result.ascii_art ? { ascii_art: result.ascii_art } : {}),
     ...(result.grid_meta ? { grid_meta: result.grid_meta } : {}),
@@ -3672,4 +3810,5 @@ export function resetScreenSession(): void {
   sessionState.snaps.clear();
   sessionState.snapSeq = 1;
   sessionState.lastTargetHwnd = undefined;
+  sessionState.lastClick = undefined;
 }

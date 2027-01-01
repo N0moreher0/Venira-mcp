@@ -7,6 +7,9 @@
 import assert from "node:assert/strict";
 import {
   checkStaleElement,
+  drawCross,
+  newRaster,
+  renderMarked,
   normalizeLabel,
   patternForRole,
   resetScreenSession,
@@ -50,6 +53,23 @@ assert.equal(targetKeyOf({ hwnd: 12 }), "hwnd:12");
 assert.equal(targetKeyOf({ windowTitle: "Notepad" }), "Notepad");
 assert.equal(targetKeyOf({}), "monitor:0");
 assert.equal(targetKeyOf({ monitorIndex: 2 }), "monitor:2");
+
+// --- the last-click cross keeps its centre open --------------------------------
+const canvas = newRaster(40, 40);
+drawCross(canvas, 20, 20);
+const redAt = (x: number, y: number) => canvas.data[(y * 40 + x) * 4];
+assert.equal(redAt(20, 20), 0);
+assert.equal(redAt(28, 20), 255);
+assert.equal(redAt(20, 12), 255);
+drawCross(canvas, -100, 500); // off the picture: nothing to draw, nothing to throw
+
+// --- the grid: off unless asked ------------------------------------------------
+const frame = { outW: 300, quality: 80, originX: 50, originY: 50, png: true };
+const plain = renderMarked(newRaster(300, 200), [], frame);
+const ruled = renderMarked(newRaster(300, 200), [], { ...frame, grid: true });
+assert.equal(plain.mime, "image/png");
+assert.equal(plain.width, 300);
+assert.ok(!plain.data.equals(ruled.data));
 
 async function main(): Promise<void> {
   resetScreenSession();

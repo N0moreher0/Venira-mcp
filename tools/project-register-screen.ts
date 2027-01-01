@@ -147,6 +147,8 @@ function captureOptionsFrom(args: Record<string, unknown>): CaptureOptions {
   if (typeof args.max_output_width === "number") options.maxOutputWidth = args.max_output_width;
   if (typeof args.jpeg_quality === "number") options.jpegQuality = args.jpeg_quality;
   if (args.ruler === false) options.ruler = false;
+  if (args.grid === false) options.grid = false;
+  if (args.crop && typeof args.crop === "object") options.crop = args.crop as CaptureOptions["crop"];
   if (args.diff_elements === true) options.diffElements = true;
   const ocr = args.ocr_fallback;
   if (ocr === "auto" || ocr === "on" || ocr === "off") options.ocrFallback = ocr;
@@ -307,6 +309,7 @@ function screenSubject(args: Record<string, unknown>) {
   const command = JSON.stringify({
     actions: actionsFrom(args),
     window_title: args.window_title ?? null,
+    hwnd: args.hwnd ?? null,
     monitor_index: args.monitor_index ?? null,
     snap_id: args.snap_id ?? null,
     stealth: args.stealth ?? null,
@@ -394,6 +397,7 @@ export async function runScreenAct(
       : undefined,
     actions,
     windowTitle: typeof args.window_title === "string" ? args.window_title : undefined,
+    hwnd: typeof args.hwnd === "number" && args.hwnd > 0 ? Math.round(args.hwnd) : undefined,
     monitorIndex: typeof args.monitor_index === "number" ? args.monitor_index : undefined,
     verifyAfter: args.verify_after !== false,
     snapId: typeof args.snap_id === "string" && args.snap_id.trim() ? args.snap_id.trim() : undefined,
@@ -478,6 +482,10 @@ export function registerScreenTools(server: McpServer): void {
           .length(4)
           .optional()
           .describe("Region to keep, in global physical pixels: [x1, y1, x2, y2]."),
+        crop: z
+          .object({ x: z.number().int().min(0), y: z.number().int().min(0), w: z.number().int().min(4), h: z.number().int().min(4) })
+          .optional()
+          .describe("Window client region at 1:1 (needs hwnd, process or window_title); coords come back client-relative."),
         zoom_element_id: z
           .number()
           .int()
@@ -513,7 +521,7 @@ export function registerScreenTools(server: McpServer): void {
           .min(320)
           .max(3840)
           .optional()
-          .describe("Width of the returned JPEG (default 1280)."),
+          .describe("Max image width (default 1920)."),
         jpeg_quality: z
           .number()
           .int()
@@ -524,6 +532,9 @@ export function registerScreenTools(server: McpServer): void {
         ruler: flag01
           .optional()
           .describe("Coordinate rulers, default on."),
+        grid: flag01
+          .optional()
+          .describe("Faint 100px grid, default on."),
         include_image: flag01
           .optional()
           .describe("Attach the marked screenshot as an image block (default true). Set false for a text-only element map when you do not need to see the screen - far cheaper on repeated checks."),
@@ -594,6 +605,13 @@ export function registerScreenTools(server: McpServer): void {
           .max(200)
           .optional()
           .describe("Which screen the verify capture looks at."),
+        hwnd: z
+          .number()
+          .int()
+          .min(1)
+          .max(2147483647)
+          .optional()
+          .describe("Target window: x/y are its client pixels."),
         monitor_index: z
           .number()
           .int()

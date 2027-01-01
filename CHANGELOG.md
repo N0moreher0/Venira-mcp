@@ -6,6 +6,8 @@ Release notes for venira-mcp. The npm package omits this file.
 
 - **Window capture by title (Windows):** `screen_inspect` with `window_title` now renders the matched window itself, so a covering window no longer shows up in the image.
 
+- **Screen v4:** `screen_inspect` takes `crop: {x, y, w, h}` in a window's client area, rendered 1:1 as PNG with client coordinates; pass the same `hwnd` to `screen_act` to click them. Pictures gain a faint 100px grid (`grid: false` to hide) and a red cross at the last click. Default width is now 1920, and element badges sit outside their boxes.
+
 - **`screen_inspect` returns just the picture by default:** `max_elements` is `0` (now accepted) and `ocr_fallback` is `off`, so no numbered boxes cover the image. Pass `max_elements` to get the element map back. Text-only calls, `diff_elements`, `ocr_fallback: "on"` and `screen_act` are unchanged.
 
 - **Screen rulers:** `screen_inspect` / `screen_act` images now have rulers in a margin on all four sides, labelled in click coordinates, so points can be read correctly even when the image is shown downscaled. `ruler: false` turns them off.
