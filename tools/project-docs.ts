@@ -113,7 +113,7 @@ export const TOOL_DOCS: Record<string, ToolDoc> = {
     out: "run_id, kill_key, running, exit_code, timed_out, wait_s (when set) + hybrid_finished, stdout/stderr (full output when finished, available tail while running/background) plus stdout_tail/stderr_tail aliases. ok=true only means the call ran; status (completed|failed|running|cancelled|unknown) describes the command; a running result adds hint + next_actions. shell_path/shell_kind name the binary that ran it (on Windows bash may be the WSL launcher). approval_required: ask the user to approve, then retry once with approval_id. repeated_failure: the identical invocation already failed; read data.previous.stderr_tail, then change the command or pass retry_failed=true.",
   },
   shell_status: {
-    about: "Return the state and output of a shell run. wait_seconds (0-300) waits up to that long for it to finish.",
+    about: "Poll shell output; wait_seconds is capped at 220 s by default.",
     use: "after a background shell_run: poll until running=false, then read exit_code.",
     avoid: "you have no run_id yet.",
     out: "running (top-level status is running while alive), exit_code, stdout, stderr, stdout_tail, stderr_tail; a running result adds hint + next_actions. Unknown run_id gives not_found (run ids only live for this session).",

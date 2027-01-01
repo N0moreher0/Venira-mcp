@@ -42,6 +42,7 @@ const transport = new StdioClientTransport({
     VENIRA_SESSION_ID: sessionId,
     VENIRA_SECRET_KEYCHAIN: "off",
     VENIRA_SHELL_MODE: "balanced",
+    VENIRA_SHELL_CACHE: "1",
     VENIRA_SHELL_OVERRIDES: "",
     VENIRA_SHELL_AUTO_APPROVE_TOKEN: "0",
     VENIRA_TOOL_MODE: "expert",

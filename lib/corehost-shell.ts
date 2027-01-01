@@ -16,6 +16,7 @@ import { assertSecretUsable, getSecretValueSync, markSecretUsed, redactSecretVal
 import { redactSecretText } from "./secret-guard.js";
 import { preflightShellCommandSecrets } from "./git-secret-guard.js";
 import { parseBackgroundFlag } from "./env.js";
+import { clampWaitSeconds, maxWaitSeconds } from "./call-budget.js";
 import { errorWithData, resolveInWorkspace, type RustResponse } from "./corehost-common.js";
 import {
   clearShellFailure,
@@ -73,7 +74,10 @@ export async function opShellRun(
   const secretNames = normalizeSecretEnv(args.secret_env);
   const timeoutMs = clampTimeout(args.timeout_s);
   const foreground = !parseBackgroundFlag(args.background);
-  const waitS = Math.min(300, Math.max(0, Number(args.wait_s ?? 0)));
+  const requestedWaitS = Math.max(0, Number(args.wait_s ?? 0)) || 0;
+  const waitS = clampWaitSeconds(args.wait_s);
+  // A foreground call is bounded too: past this it hands back the run_id.
+  const blockCapS = args.max_block_s === undefined ? maxWaitSeconds() : clampWaitSeconds(args.max_block_s);
   const hybrid = waitS > 0;
   // Roadmap item 17: the fingerprint of this invocation. It carries the
   // normalized command, the shell, the resolved cwd and the non-secret
@@ -218,6 +222,9 @@ export async function opShellRun(
             timed_out: false,
             stdout: cachedStdout.text,
             stderr: cachedStderr.text,
+            stdout_tail: trimTail(cachedStdout.text),
+            stderr_tail: trimTail(cachedStderr.text),
+            cached: true,
             policy: { decision: decision.tier, rule: decision.rule, mode: decision.mode, approver },
           },
         },
@@ -637,7 +644,13 @@ export async function opShellRun(
     // Foreground: block until the process has exited *and* stdout/stderr are
     // flushed, so the call returns the complete final output. There is no 2 s
     // cap here: the only bound is timeout_ms (plus the tool-call budget).
-    await Promise.race([run.closedPromise, foregroundReleased]);
+    let blockTimer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      run.closedPromise,
+      foregroundReleased,
+      new Promise<void>((resolve) => { blockTimer = setTimeout(resolve, blockCapS * 1000); }),
+    ]);
+    clearTimeout(blockTimer);
   } else if (hybrid) {
     // Hybrid (wait_s): wait up to the caller's window for the command to
     // finish. If it does, finalise like a foreground call; if not, return the
@@ -697,7 +710,7 @@ export async function opShellRun(
   // so trim tails and cache here. The plain async path does the same in the
   // 'close' handler instead — trimming here would freeze empty tails before
   // the child produced output.
-  const finalise = foreground || hybridFinished;
+  const finalise = hybridFinished || (foreground && !run.running);
   if (finalise) {
     decodeRunOutput();
     run.stdout_tail = trimTail(run.stdout_full);
@@ -713,12 +726,12 @@ export async function opShellRun(
   }
 
   const [finalStdout, finalStderr] = await Promise.all([
-    redactSecretText(finalise ? run.stdout_full : run.stdout_tail),
-    redactSecretText(finalise ? run.stderr_full : run.stderr_tail),
+    redactSecretText(finalise ? run.stdout_full : trimTail(run.stdout_full)),
+    redactSecretText(finalise ? run.stderr_full : trimTail(run.stderr_full)),
   ]);
   const [finalTailStdout, finalTailStderr] = await Promise.all([
-    redactSecretText(run.stdout_tail),
-    redactSecretText(run.stderr_tail),
+    redactSecretText(finalise ? run.stdout_tail : trimTail(run.stdout_full)),
+    redactSecretText(finalise ? run.stderr_tail : trimTail(run.stderr_full)),
   ]);
 
   return {
@@ -741,6 +754,7 @@ export async function opShellRun(
         dropped_bytes: run.dropped_bytes,
         timed_out: run.timed_out,
         ...(waitS > 0 ? { wait_s: waitS, hybrid_finished: hybridFinished } : {}),
+        ...(waitS < requestedWaitS ? { wait_capped: true } : {}),
         ...(secretNames.length > 0 ? { secret_env: secretNames } : {}),
         ...(binary.path ? { shell_path: binary.path } : {}),
         shell_kind: shellKind,
@@ -767,7 +781,7 @@ export async function opShellStatus(
   args: Record<string, unknown>,
 ): Promise<RustResponse> {
   const runId = args.run_id as string;
-  const waitSeconds = Math.min(300, Math.max(0, Number(args.wait_seconds ?? 0)));
+  const waitSeconds = clampWaitSeconds(args.wait_seconds);
   const run = shellRuns.get(runId);
   if (!run) {
     throw new Error(`[not_found] Unknown run_id: ${runId}. Hint: run ids live only in the session that started them; start a new run with shell_run.`);

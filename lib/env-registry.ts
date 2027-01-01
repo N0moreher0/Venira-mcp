@@ -309,7 +309,10 @@ export const ENV_REGISTRY: readonly EnvVarSpec[] = [
   shInt("VENIRA_SHELL_TAIL_MAX", "Characters kept in a shell run's stdout/stderr tail (minimum 256).", true, {
     default: "2000",
   }),
-  shFlag("VENIRA_SHELL_CACHE", "Cache read-only shell results.", true, { default: "1" }),
+  shFlag("VENIRA_SHELL_CACHE", "Cache read-only foreground shell results for 5 s; a hit is marked cached:true and can miss recent file changes.", true, { default: "0" }),
+  shInt("VENIRA_MAX_CALL_S", "Longest one tool call may run, shell waits and execute_js included (10-600); keep it under the MCP client's call timeout.", true, {
+    default: "225",
+  }),
   shFlag("VENIRA_SHELL_CACHE_READ_ONLY", "Compatibility flag; shell output caching always stays read-only.", true, {
     default: "1",
   }),
