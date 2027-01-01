@@ -272,7 +272,7 @@ export async function opSnapshotList(args: Record<string, unknown>): Promise<Rus
       hints.push(`Showing ${matches.length} of ${allMatches.length} matches (newest checkpoints first). Raise limit (max 100) or narrow search.`);
     }
     if (unreadable.length > 0) {
-      hints.push("Some checkpoint indexes could not be read (see unreadable[].code and message); they are not searched.");
+      hints.push(`${unreadable.length} unreadable checkpoint index(es) were not searched; call list without search for details.`);
     }
     return {
       status: "completed",
@@ -285,9 +285,7 @@ export async function opSnapshotList(args: Record<string, unknown>): Promise<Rus
           total_matches: allMatches.length,
           matches,
           truncated,
-          ...(unreadable.length > 0
-            ? { unreadable: unreadable.map((u) => ({ id: u.id, code: u.code, message: u.message.slice(0, 300) })) }
-            : {}),
+          ...(unreadable.length > 0 ? { unreadable_count: unreadable.length } : {}),
           hint: hints.length > 0 ? hints.join(" ") : undefined,
         },
       },

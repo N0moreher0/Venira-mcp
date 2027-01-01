@@ -399,7 +399,12 @@ await check("snapshot_list_search_finds_files_across_checkpoints", async () => {
   const cp1 = dataOf(await snapshots.opSnapshotCreate({ paths: ["a.txt", deepRel], label: "search one" }, workspaceDir));
   await new Promise((resolve) => setTimeout(resolve, 5));
   const cp2 = dataOf(await snapshots.opSnapshotCreate({ paths: ["b.txt", deepRel], label: "search two" }, workspaceDir));
+  const UNREADABLE_ID = "snap-20990101-000008-unsr";
+  await writeManifestJson(UNREADABLE_ID, { ...manifestB, id: UNREADABLE_ID, version: store.MANIFEST_VERSION + 98 });
   const result = dataOf(await snapshots.opSnapshotList({ search: "deep.txt" }));
+  assert.equal(result.unreadable_count, 1);
+  assert.equal("unreadable" in result, false, "search only counts unreadable indexes so output stays small");
+  assert.match(String(result.hint), /1 unreadable checkpoint index\(es\)/);
   assert.equal(result.total_matches, 2);
   assert.equal(result.returned, 2);
   assert.equal(result.truncated, false);
@@ -424,6 +429,7 @@ await check("snapshot_list_search_finds_files_across_checkpoints", async () => {
   assert.equal((none.matches as unknown[]).length, 0);
   assert.match(String(none.hint), /No checkpoint file matches/);
 
+  await dropIndex(UNREADABLE_ID);
   await snapshots.opSnapshotDelete({ id: String(cp1.id) }, workspaceDir);
   await snapshots.opSnapshotDelete({ id: String(cp2.id) }, workspaceDir);
 });
