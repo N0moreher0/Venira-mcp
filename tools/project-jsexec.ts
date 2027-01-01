@@ -1,3 +1,4 @@
+import { maxCallSeconds } from "../lib/call-budget.js";
 import * as approvals from "../lib/approvals.js";
 import {
   awaitApprovalGrant,
@@ -143,7 +144,11 @@ export async function runExecuteJs(args: Args, sdkDispatch?: SdkDispatch): Promi
     }
   }
 
-  const bridge = sdkDispatch ? createSdkBridge(sdkDispatch, { parentCallId: requestId }) : undefined;
+  const bridge = sdkDispatch ? createSdkBridge(sdkDispatch, {
+    parentCallId: requestId,
+    // executeJs clamps the same way, so shell waits end before the snippet is killed.
+    deadlineMs: Date.now() + Math.min(timeoutMs ?? 30_000, maxCallSeconds() * 1000),
+  }) : undefined;
   try {
     const r = await executeJs(code, { cwd: WORKSPACE, timeout: timeoutMs, args: cliArgs, contained: JS_EXEC_CONTAINED, bridge });
     const response: RustResponse = {

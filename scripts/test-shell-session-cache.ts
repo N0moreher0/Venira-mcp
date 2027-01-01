@@ -8,6 +8,7 @@
 import "./clean-env.js"; // must stay first: inherited VENIRA_* env would change cache/TTL behaviour
 import assert from "node:assert/strict";
 
+process.env.VENIRA_SHELL_CACHE = "1";
 const session = await import("../lib/shell-policy-session.js");
 const cache = await import("../lib/shell-cache.js");
 

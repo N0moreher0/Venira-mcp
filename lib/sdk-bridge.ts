@@ -22,6 +22,24 @@
 import type { ChildProcess } from "node:child_process";
 import { runWithAuditCallId } from "./audit-context.js";
 import type { ToolResult } from "./output.js";
+import { clampWaitSeconds } from "./call-budget.js";
+
+/** Kept free before the snippet deadline so a shell wait returns its run_id first. */
+const DEADLINE_MARGIN_MS = 3000;
+
+/** Cut a shell wait down to what is left of the snippet's own time. */
+function fitToDeadline(op: string, args: Record<string, unknown>, deadlineMs: number | undefined): Record<string, unknown> {
+  if (deadlineMs === undefined || (op !== "shell_run" && op !== "shell_status")) return args;
+  const left = Math.max(0, Math.floor((deadlineMs - Date.now() - DEADLINE_MARGIN_MS) / 1000));
+  if (op === "shell_status") {
+    return args.wait_seconds === undefined ? args : { ...args, wait_seconds: clampWaitSeconds(args.wait_seconds, left) };
+  }
+  return {
+    ...args,
+    ...(args.wait_s === undefined ? {} : { wait_s: clampWaitSeconds(args.wait_s, left) }),
+    max_block_s: left,
+  };
+}
 
 /** The parent-side runner map: op -> ToolResult. Built in tools/project.ts. */
 export type SdkDispatch = (operation: string, args: Record<string, unknown>) => Promise<ToolResult>;
@@ -138,8 +156,8 @@ type BridgeRequest = { id: number; op: string; args: Record<string, unknown> };
  * Every dispatched op runs inside `runWithAuditCallId(parentCallId)` so its
  * audit row records which snippet asked for it (Phase 4).
  */
-export function createSdkBridge(dispatch: SdkDispatch, options: { parentCallId?: string } = {}): SdkBridge {
-  const parentCallId = options.parentCallId;
+export function createSdkBridge(dispatch: SdkDispatch, options: { parentCallId?: string; deadlineMs?: number } = {}): SdkBridge {
+  const { parentCallId, deadlineMs } = options;
   let attached: ChildProcess | null = null;
   let nextId = 0;
   let servedCount = 0;
@@ -167,7 +185,7 @@ export function createSdkBridge(dispatch: SdkDispatch, options: { parentCallId?:
     }
     let envelope: Record<string, unknown>;
     try {
-      envelope = envelopeOf(await runWithAuditCallId(parentCallId, () => dispatch(op, args ?? {})));
+      envelope = envelopeOf(await runWithAuditCallId(parentCallId, () => dispatch(op, fitToDeadline(op, args ?? {}, deadlineMs))));
     } catch (error) {
       // Policy tiers throw before an envelope exists (tool-policy, dispatcher).
       const message = error instanceof Error ? error.message : String(error);

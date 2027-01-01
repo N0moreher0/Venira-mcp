@@ -426,7 +426,8 @@ Sensible defaults; leave any of these unset unless you know why you set them.
 | `VENIRA_PRETTY` | `"0"` | Pretty-print JSON envelopes |
 | `VENIRA_BATCH_ITEM_BYTES` | `524288` | Per-item response budget inside `read_file` requests[]; larger items are trimmed |
 | `VENIRA_SHELL_ENV_ALLOW` | unset | Extra environment variable names passed through to shell runs, beyond the scrubbed baseline |
-| `VENIRA_SHELL_CACHE` | `"1"` | Cache read-only shell results |
+| `VENIRA_SHELL_CACHE` | `"0"` | Cache read-only shell results for 5 s (hits are marked `cached: true`) |
+| `VENIRA_MAX_CALL_S` | `"225"` | Longest one tool call may run; longer shell waits return `running: true` + `run_id` |
 | `VENIRA_SHELL_CACHE_READ_ONLY` | `"1"` | Compatibility flag (shell output caching is always read-only — nothing mutating is ever cached) |
 | `VENIRA_CONFIG_FILE` | unset | Explicit path of the JSON config file (git provider settings); never auto-read from a workspace |
 | `VENIRA_WORKSPACE` | unset | Workspace root **and** the roots `switch_workspace` may reach under `strict`/`balanced` (absolute paths, both `,` and `;` separators). The first entry is the root all paths resolve against; every entry is part of the allowlist. Unset = switching locked to the spawn workspace. Ignored under `trusted`/`off`/`VENIRA_UNRESTRICTED=1` (those switch to any existing directory) |
@@ -627,7 +628,7 @@ npm run bench:mcp   # end-to-end numbers
 |---|---|
 | `not_found` on a path that looks fine | Run `npm run doctor`; confirm `VENIRA_WORKSPACE` points where you think |
 | `path_escape` | Path resolves outside workspace; use a workspace-relative path |
-| Shell command not finishing | `shell_status` with `wait_seconds: 300`; check `health` → `shells.active` |
+| Shell command not finishing | `shell_status` with `wait_seconds: 220`; check `health` → `shells.active` |
 | `better-sqlite3` build failure | Unusual platform; run `npm rebuild better-sqlite3` with build tools, or use the Docker image |
 | SQLite binding unavailable | Node >= 22.13 falls back to the built-in `node:sqlite`, so nothing is needed. On older Node, audit writes are skipped unless `VENIRA_AUDIT_STRICT=1`; run `npm rebuild better-sqlite3` or upgrade Node. |
 | `venira.db` won't open | Another process has the WAL locked; make sure only one server writes to the same data dir |

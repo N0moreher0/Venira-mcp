@@ -11,7 +11,7 @@
  *   // ... execute command ...
  *   setShellCache(command, cwd, result);
  *
- * `VENIRA_SHELL_CACHE=0` disables the cache entirely (default on).
+ * `VENIRA_SHELL_CACHE=1` enables the cache (default off: a hit can predate a file edit).
  * `VENIRA_SHELL_CACHE_READ_ONLY=0` is retained for compatibility but cannot
  * disable the read-only restriction.
  */
@@ -20,7 +20,7 @@
 import { envFlag } from "./env.js";
 import { parseShellCommand } from "./shell-parser.js";
 const MAX_CACHE_ENTRIES = 100;
-const CACHE_DISABLED = !envFlag("VENIRA_SHELL_CACHE", true);
+const CACHE_DISABLED = !envFlag("VENIRA_SHELL_CACHE", false);
 if (!envFlag("VENIRA_SHELL_CACHE_READ_ONLY", true)) {
   console.error("[shell-cache] VENIRA_SHELL_CACHE_READ_ONLY=0 is ignored; only read-only shell commands can be cached.");
 }

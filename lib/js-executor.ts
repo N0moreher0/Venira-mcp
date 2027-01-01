@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import type { SdkBridge } from "./sdk-bridge.js";
+import { maxCallSeconds } from "./call-budget.js";
 import { SDK_CHILD_PREAMBLE } from "./sdk-child-runtime.js";
 
 export type JsResult = {
@@ -65,7 +66,7 @@ function stripGuardEcho(stderr: string, prefixLength: number): string {
 /** The message a failed snippet gets: a plain reason, not a raw spawn error. */
 function snippetError(error: string, stderr: string, timedOut: boolean, timeout: number): string {
   if (timedOut || /ETIMEDOUT/.test(error)) {
-    return `The snippet did not finish within ${timeout} ms and was stopped. Hint: raise timeout_s (max 600) or make the snippet faster.`;
+    return `The snippet did not finish within ${timeout} ms and was stopped. Hint: raise timeout_s (max ${maxCallSeconds()}), or start long commands in the background and poll shell_status.`;
   }
   const haystack = `${stderr}\n${error}`;
   if (/Illegal return statement|Return statement is not allowed here/i.test(haystack)) {
@@ -122,7 +123,7 @@ export async function executeJs(
   } = {},
 ): Promise<JsResult> {
   const cwd = options.cwd ?? process.cwd();
-  const timeout = Math.max(100, Math.min(options.timeout ?? DEFAULT_TIMEOUT, 600_000));
+  const timeout = Math.max(100, Math.min(options.timeout ?? DEFAULT_TIMEOUT, maxCallSeconds() * 1000));
   const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
   const contained = options.contained !== false;
   const bridge = options.bridge;

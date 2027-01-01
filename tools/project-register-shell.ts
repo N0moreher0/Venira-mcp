@@ -112,7 +112,7 @@ export function registerShellTools(server: McpServer, deps: ShellToolsDeps): voi
   );
   const statusBase = {
     run_id: z.string().describe("Run id from shell_run."),
-    wait_seconds: z.number().int().min(0).max(300).optional().describe("Wait up to this many seconds for the run to finish (default 0, max 300). Observation window only, not a timeout."),
+    wait_seconds: z.number().int().min(0).max(300).optional().describe("Poll window in seconds (default 0, max 300; capped by VENIRA_MAX_CALL_S)."),
   };
   if (minimal) {
     // Mode `minimal`: `shell_cancel` is not advertised, so its action is folded in.
