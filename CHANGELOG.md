@@ -4,6 +4,10 @@ Release notes for venira-mcp. The npm package omits this file.
 
 ## Unreleased
 
+- **Window capture by title (Windows):** `screen_inspect` with `window_title` now renders the matched window itself, so a covering window no longer shows up in the image.
+
+- **`screen_inspect` returns just the picture by default:** `max_elements` is `0` (now accepted) and `ocr_fallback` is `off`, so no numbered boxes cover the image. Pass `max_elements` to get the element map back. Text-only calls, `diff_elements`, `ocr_fallback: "on"` and `screen_act` are unchanged.
+
 - **Screen rulers:** `screen_inspect` / `screen_act` images now have rulers in a margin on all four sides, labelled in click coordinates, so points can be read correctly even when the image is shown downscaled. `ruler: false` turns them off.
 
 - Repository cleanup: removed internal-only references, obsolete manual smoke-test notes/files and their test script; external OCR is enabled only through `VENIRA_OCR_CONFIG`.

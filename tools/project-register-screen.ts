@@ -4,6 +4,7 @@ import path from "node:path";
 import { buildEnvelope, errorEnvelope, newRequestId, stringify } from "../lib/output.js";
 import type { ToolResult } from "../lib/output.js";
 import { config, flag01, reason_ } from "./project-schema.js";
+import { envFlag } from "../lib/env.js";
 import {
   inspectScreenUI,
   listScreenWindows,
@@ -246,6 +247,13 @@ export async function runScreenInspect(
   const requestId = newRequestId();
   const started = Date.now();
   const options = captureOptionsFrom(args);
+  // A plain picture needs no element map or OCR. Calls that read the map (text-only, diff, ocr "on") keep both.
+  const readsMap = !includeImage || options.ascii === true || envFlag("VENIRA_TEXT_ONLY_VISION", false) ||
+    options.diffElements === true || options.ocrFallback === "on";
+  if (!readsMap) {
+    options.maxElements ??= 0;
+    options.ocrFallback ??= "off";
+  }
   try {
     if (args.list_windows === true) {
       const windows = await listScreenWindows(options.process, options.windowTitle);
@@ -492,10 +500,10 @@ export function registerScreenTools(server: McpServer): void {
         max_elements: z
           .number()
           .int()
-          .min(1)
+          .min(0)
           .max(200)
           .optional()
-          .describe("Cap on the number of returned elements (default 75)."),
+          .describe("Element cap. Default 0 = picture only (75 if text-only/diff/ocr on)."),
         skip_if_unchanged: flag01
           .optional()
           .describe("true skips the detection and the image when the screen did not change."),
@@ -525,7 +533,7 @@ export function registerScreenTools(server: McpServer): void {
         ocr_fallback: z
           .enum(["auto", "on", "off"])
           .optional()
-          .describe("OCR: auto (default, when few controls found), on, off."),
+          .describe("OCR: off (default), auto, on."),
         ascii: flag01
           .optional()
           .describe("Render the frame as a character grid (ascii_art + grid_meta + color_regions) instead of the JPEG image block, for text-only models. Also on when VENIRA_TEXT_ONLY_VISION=1."),
