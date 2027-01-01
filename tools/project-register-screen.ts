@@ -145,6 +145,7 @@ function captureOptionsFrom(args: Record<string, unknown>): CaptureOptions {
   if (typeof args.skip_if_unchanged === "boolean") options.skipIfUnchanged = args.skip_if_unchanged;
   if (typeof args.max_output_width === "number") options.maxOutputWidth = args.max_output_width;
   if (typeof args.jpeg_quality === "number") options.jpegQuality = args.jpeg_quality;
+  if (args.ruler === false) options.ruler = false;
   if (args.diff_elements === true) options.diffElements = true;
   const ocr = args.ocr_fallback;
   if (ocr === "auto" || ocr === "on" || ocr === "off") options.ocrFallback = ocr;
@@ -512,6 +513,9 @@ export function registerScreenTools(server: McpServer): void {
           .max(95)
           .optional()
           .describe("JPEG quality (default 80)."),
+        ruler: flag01
+          .optional()
+          .describe("Coordinate rulers, default on."),
         include_image: flag01
           .optional()
           .describe("Attach the marked screenshot as an image block (default true). Set false for a text-only element map when you do not need to see the screen - far cheaper on repeated checks."),

@@ -4,6 +4,8 @@ Release notes for venira-mcp. The npm package omits this file.
 
 ## Unreleased
 
+- **Screen rulers:** `screen_inspect` / `screen_act` images now have rulers in a margin on all four sides, labelled in click coordinates, so points can be read correctly even when the image is shown downscaled. `ruler: false` turns them off.
+
 - Repository cleanup: removed internal-only references, obsolete manual smoke-test notes/files and their test script; external OCR is enabled only through `VENIRA_OCR_CONFIG`.
 
 ## 8.0.2 - 2027-01-01

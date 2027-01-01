@@ -89,6 +89,8 @@ export type CaptureOptions = {
   detector?: "auto" | DetectorName;
   /** Draw a coordinate grid every N global physical pixels (0 / undefined = off). */
   gridStep?: number;
+  /** Coordinate rulers in a margin around the image (default true). */
+  ruler?: boolean;
   /** Compare against the previous capture of the same target and return only the delta. */
   diffElements?: boolean;
   /** OCR fallback for UIA-blind screens: auto = only when a11y found nothing, on = always merge, off = never. */
@@ -939,6 +941,7 @@ function strokeRect(r: Raster, x1: number, y1: number, x2: number, y2: number, c
 }
 
 const DIGIT_FONT: Record<string, string[]> = {
+  "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
   "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
   "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
   "2": ["01110", "10001", "00001", "00010", "00100", "01000", "11111"],
@@ -1775,6 +1778,55 @@ const MARK_COLORS: Rgb[] = [
 ];
 
 /**
+ * Rulers in a margin OUTSIDE the picture (nothing gets covered). Labels are GLOBAL physical pixels, the
+ * same space clicks use, so they stay right however much a viewer downscales the image.
+ */
+export function addRulers(image: Raster, k: number, originX: number, originY: number): Raster {
+  const step = [50, 100, 200, 250, 500, 1000, 2000].find((s) => s * k >= 90) ?? 5000;
+  const spanX = Math.round(image.width / k);
+  const spanY = Math.round(image.height / k);
+  const side = Math.max(textSize(String(originY), 2).w, textSize(String(originY + spanY), 2).w) + 8;
+  const band = textSize("0", 2).h + 8;
+  const out = newRaster(image.width + side * 2, image.height + band * 2);
+  const ink: Rgb = [255, 255, 255];
+  fillRect(out, 0, 0, out.width, out.height, [32, 32, 32]);
+  for (let y = 0; y < image.height; y++) {
+    const row = y * image.width * 4;
+    out.data.set(image.data.subarray(row, row + image.width * 4), ((y + band) * out.width + side) * 4);
+  }
+  // Both ends are always labelled; a round value too close to an end is dropped.
+  const marks = (from: number, span: number, gap: number): number[] => {
+    const to = from + span;
+    const list = [from];
+    for (let v = Math.ceil(from / step) * step; v < to; v += step) {
+      if ((v - from) * k >= gap && (to - v) * k >= gap) list.push(v);
+    }
+    list.push(to);
+    return list;
+  };
+  for (const v of marks(originX, spanX, textSize(String(originX + spanX), 2).w + 6)) {
+    const x = side + Math.min(image.width - 1, Math.round((v - originX) * k));
+    const text = String(v);
+    const lx = clampInt(x - textSize(text, 2).w / 2, 0, out.width - textSize(text, 2).w);
+    fillRect(out, x - 1, band - 6, x + 1, band, ink);
+    fillRect(out, x - 1, out.height - band, x + 1, out.height - band + 6, ink);
+    drawDigits(out, text, lx, 0, 2, ink, null);
+    drawDigits(out, text, lx, out.height - band + 6, 2, ink, null);
+  }
+  for (const v of marks(originY, spanY, band)) {
+    const y = band + Math.min(image.height - 1, Math.round((v - originY) * k));
+    const text = String(v);
+    const size = textSize(text, 2);
+    const ly = clampInt(y - size.h / 2, 0, out.height - size.h);
+    fillRect(out, side - 6, y - 1, side, y + 1, ink);
+    fillRect(out, out.width - side, y - 1, out.width - side + 6, y + 1, ink);
+    drawDigits(out, text, side - size.w - 6, ly, 2, ink, null);
+    drawDigits(out, text, out.width - side + 6, ly, 2, ink, null);
+  }
+  return out;
+}
+
+/**
  * Scale the region to outW, draw the optional coordinate grid and the numbered boxes, encode.
  * localElements are in the region's own pixels; originX/Y are the region's GLOBAL origin (for the
  * grid labels).
@@ -1782,8 +1834,8 @@ const MARK_COLORS: Rgb[] = [
 export function renderMarked(
   region: Raster,
   localElements: UIElement[],
-  settings: { outW: number; quality: number; gridStep: number; originX: number; originY: number },
-): { data: Buffer; mime: string } {
+  settings: { outW: number; quality: number; gridStep: number; originX: number; originY: number; ruler?: boolean },
+): { data: Buffer; mime: string; width: number; height: number } {
   const k = settings.outW / region.width;
   const canvas = scaleRaster(region, settings.outW, Math.round(region.height * k));
   const copy = canvas === region ? { width: canvas.width, height: canvas.height, data: canvas.data.slice() } : canvas;
@@ -1816,10 +1868,12 @@ export function renderMarked(
     const ly = y1 >= size.h ? y1 - size.h : y1;
     drawDigits(copy, text, x1, ly, 2, [255, 255, 255], color);
   }
+  const final = settings.ruler ? addRulers(copy, k, settings.originX, settings.originY) : copy;
+  const size = { width: final.width, height: final.height };
   try {
-    return { data: encodeJpeg(copy, settings.quality), mime: "image/jpeg" };
+    return { data: encodeJpeg(final, settings.quality), mime: "image/jpeg", ...size };
   } catch {
-    return { data: pngEncode(copy), mime: "image/png" };
+    return { data: pngEncode(final), mime: "image/png", ...size };
   }
 }
 
@@ -3120,6 +3174,7 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
       gridStep: options.gridStep ?? 0,
       originX: regionX,
       originY: regionY,
+      ruler: options.ruler !== false,
     });
     // ASCII Vision: when requested (explicit flag or VENIRA_TEXT_ONLY_VISION=1) render the
     // character grid + hex color semantics instead of the JPEG image block.
@@ -3146,8 +3201,8 @@ export async function inspectScreenUI(options: CaptureOptions = {}): Promise<Vis
         ? {
             imageBase64: rendered.data.toString("base64"),
             imageMimeType: rendered.mime,
-            imageWidth: outW,
-            imageHeight: Math.round(region.height * (outW / region.width)),
+            imageWidth: rendered.width,
+            imageHeight: rendered.height,
           }
         : {}),
       ...(ascii
