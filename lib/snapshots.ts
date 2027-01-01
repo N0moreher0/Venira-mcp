@@ -224,9 +224,76 @@ export async function opSnapshotCreate(
   };
 }
 
+function snapshotPathMatches(filePath: string, query: string): boolean {
+  const haystack = filePath.toLowerCase();
+  const needle = query.toLowerCase();
+  if (!/[*?]/.test(needle)) return haystack.includes(needle);
+  const escaped = needle.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+  return new RegExp(escaped).test(haystack);
+}
+
 export async function opSnapshotList(args: Record<string, unknown>): Promise<RustResponse> {
   const limit = Math.min(100, Math.max(1, Number(args.limit ?? 20) || 20));
   const { manifests, unreadable } = await listManifestsDetailed();
+  const query = typeof args.search === "string" ? args.search.trim() : "";
+  if (query) {
+    let candidates = manifests;
+    let scopedId: string | undefined;
+    if (args.id !== undefined) {
+      scopedId = validId(args.id);
+      const found = manifests.find((m) => m.id === scopedId);
+      if (found) {
+        candidates = [found];
+      } else {
+        // Surface the specific not_found / corrupt / unsupported / unsafe error.
+        await readManifest(scopedId);
+        candidates = [];
+      }
+    }
+    const allMatches: Array<{ id: string; label?: string; created_at_ms: number; path: string; size: number }> = [];
+    for (const manifest of candidates) {
+      for (const file of manifest.files) {
+        if (!snapshotPathMatches(file.path, query)) continue;
+        allMatches.push({
+          id: manifest.id,
+          label: manifest.label,
+          created_at_ms: manifest.created_at,
+          path: file.path,
+          size: file.size,
+        });
+      }
+    }
+    const matches = allMatches.slice(0, limit);
+    const truncated = allMatches.length > matches.length;
+    const hints: string[] = [];
+    if (allMatches.length === 0) {
+      hints.push(`No checkpoint file matches "${query}". Hint: try a shorter substring or a * / ? glob; omit search to list checkpoints.`);
+    } else if (truncated) {
+      hints.push(`Showing ${matches.length} of ${allMatches.length} matches (newest checkpoints first). Raise limit (max 100) or narrow search.`);
+    }
+    if (unreadable.length > 0) {
+      hints.push("Some checkpoint indexes could not be read (see unreadable[].code and message); they are not searched.");
+    }
+    return {
+      status: "completed",
+      result: {
+        kind: "snapshot_list",
+        data: {
+          search: query,
+          ...(scopedId ? { id: scopedId } : {}),
+          returned: matches.length,
+          total_matches: allMatches.length,
+          matches,
+          truncated,
+          ...(unreadable.length > 0
+            ? { unreadable: unreadable.map((u) => ({ id: u.id, code: u.code, message: u.message.slice(0, 300) })) }
+            : {}),
+          hint: hints.length > 0 ? hints.join(" ") : undefined,
+        },
+      },
+      truncated,
+    };
+  }
   const rows = manifests.slice(0, limit).map((m) => ({
     id: m.id,
     label: m.label,

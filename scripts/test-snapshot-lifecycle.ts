@@ -395,5 +395,38 @@ await check("legacy_manifest_without_skip_accounting_stays_readable", async () =
   await snapshots.opSnapshotDelete({ id: LEGACY_ID }, workspaceDir);
 });
 
+await check("snapshot_list_search_finds_files_across_checkpoints", async () => {
+  const cp1 = dataOf(await snapshots.opSnapshotCreate({ paths: ["a.txt", deepRel], label: "search one" }, workspaceDir));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const cp2 = dataOf(await snapshots.opSnapshotCreate({ paths: ["b.txt", deepRel], label: "search two" }, workspaceDir));
+  const result = dataOf(await snapshots.opSnapshotList({ search: "deep.txt" }));
+  assert.equal(result.total_matches, 2);
+  assert.equal(result.returned, 2);
+  assert.equal(result.truncated, false);
+  const matches = result.matches as Array<{ id: string; label?: string; path: string; size: number }>;
+  assert.deepEqual(matches.map((m) => m.id), [String(cp2.id), String(cp1.id)], "newest checkpoint first");
+  assert.equal(matches[0].path, deepRel);
+  assert.equal(matches[0].label, "search two");
+
+  const globbed = dataOf(await snapshots.opSnapshotList({ search: "*.TXT", limit: 1 }));
+  assert.equal(globbed.total_matches, 4, "case-insensitive glob across both checkpoints");
+  assert.equal(globbed.returned, 1);
+  assert.equal(globbed.truncated, true);
+  assert.match(String(globbed.hint), /Showing 1 of 4/);
+
+  const scoped = dataOf(await snapshots.opSnapshotList({ id: String(cp1.id), search: "*.txt" }));
+  assert.equal(scoped.id, String(cp1.id));
+  assert.equal(scoped.total_matches, 2);
+  assert.ok((scoped.matches as Array<{ id: string }>).every((m) => m.id === String(cp1.id)));
+
+  const none = dataOf(await snapshots.opSnapshotList({ search: "no-such-file" }));
+  assert.equal(none.total_matches, 0);
+  assert.equal((none.matches as unknown[]).length, 0);
+  assert.match(String(none.hint), /No checkpoint file matches/);
+
+  await snapshots.opSnapshotDelete({ id: String(cp1.id) }, workspaceDir);
+  await snapshots.opSnapshotDelete({ id: String(cp2.id) }, workspaceDir);
+});
+
 await rm(tempDir, { recursive: true, force: true });
 console.log(`Snapshot lifecycle tests passed (${checks} checks).`);

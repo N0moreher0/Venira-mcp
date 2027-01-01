@@ -91,8 +91,14 @@ export function registerWorkflowTools(server: McpServer, deps: WorkflowToolsDeps
       // A plain object would strip it, and a cached client that sent only `scope` would silently capture
       // the whole workspace. Loose lets the handler refuse it with `[unsupported]` instead.
       inputSchema: z.looseObject({
-        action: z.enum(["create", "list", "restore", "delete", "mirror"]).default("create").describe("create (default) captures paths; list; restore rolls back an id; delete removes an id; mirror copies the store to VENIRA_SNAPSHOT_MIRROR_DIR."),
-        id: z.string().optional().describe("Checkpoint id (required for restore/delete; returned by create/list)."),
+        action: z.enum(["create", "list", "restore", "delete", "mirror"]).default("create").describe("create (default) captures paths; list (with search, finds captured file paths); restore rolls back an id; delete removes an id; mirror copies the store to VENIRA_SNAPSHOT_MIRROR_DIR."),
+        id: z.string().optional().describe("Checkpoint id (required for restore/delete; optional for list to scope one checkpoint; returned by create/list)."),
+        search: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("list only: case-insensitive substring or simple * / ? glob matched against captured file paths across readable checkpoints (newest first). Returns matches[] {id,label,created_at_ms,path,size}, total_matches and truncated."),
         label: z
           .string()
           .max(400)

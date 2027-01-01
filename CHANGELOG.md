@@ -5,6 +5,7 @@ Release notes for venira-mcp. The npm package omits this file.
 ## Unreleased
 
 - `snapshot`: skip reporting is now complete instead of silently capped. `create` returns `skipped_total`, `skipped_by_reason`, `skipped_truncated` and `warnings[]` (plus `truncated_reason: max_files | max_bytes`), and the manifest stores those counts so `list` can show them. Walk depth stays unlimited by default; optional `max_depth` reports deeper entries as `depth_limit`. Fixed schema defaults: `max_files` default 4000, `max_total_bytes` argument max 1024 MiB.
+- `snapshot action=list` accepts `search` (case-insensitive substring or simple `*` / `?` glob) and optional `id` to find captured files without dumping manifests. Returns compact `matches[]` (`id`, `label`, `created_at_ms`, `path`, `size`), `total_matches`, `truncated` and a hint on limits/no match; checkpoints are searched newest first.
 
 ## 8.0.1 - 2026-12-27
 

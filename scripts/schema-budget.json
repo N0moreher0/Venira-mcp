@@ -1,11 +1,11 @@
 {
   "expert": {
     "tool_count": 42,
-    "total_bytes": 70509
+    "total_bytes": 71219
   },
   "default": {
     "tool_count": 31,
-    "total_bytes": 53709
+    "total_bytes": 54419
   },
   "minimal": {
     "tool_count": 4,
@@ -49,7 +49,7 @@
     "shell_cancel_session": 437,
     "shell_run": 3092,
     "shell_status": 803,
-    "snapshot": 3247,
+    "snapshot": 3957,
     "switch_workspace": 1243,
     "symbol_references": 1426,
     "trace_status": 567,
