@@ -2986,7 +2986,7 @@ export function disposeScreenBackend(): void {
 
 type Box = [number, number, number, number];
 
-const DEFAULTS = { confidence: 0.3, iou: 0.45, maxElements: 75, outW: 1920, quality: 80 };
+const DEFAULTS = { confidence: 0.3, iou: 0.45, maxElements: 75, outW: 1440, quality: 80 };
 const A11Y_BUDGET_MS = 2500;
 const UNCHANGED_BELOW_PERCENT = 0.2;
 const SPARSE_A11Y = 6;

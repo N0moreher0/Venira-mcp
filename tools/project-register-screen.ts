@@ -521,7 +521,7 @@ export function registerScreenTools(server: McpServer): void {
           .min(320)
           .max(3840)
           .optional()
-          .describe("Max image width (default 1920)."),
+          .describe("Max image width (default 1440)."),
         jpeg_quality: z
           .number()
           .int()
