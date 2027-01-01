@@ -7,6 +7,7 @@ Release notes for venira-mcp. The npm package omits this file.
 - **Git and shell secret-leak guard:** local `git_commit` checks staged blobs (and explicit paths before staging) plus the commit message, and `git_push` checks outgoing commits/messages before contacting the remote. Shell commands are scanned for literal provider tokens or stored secret values, and shell-invoked `git add`/`commit`/`push` chains (including nested interpreters and wrapper commands) go through the same checks. Git results (`status`, `diff`, `log`, `show`, `branch`, `stash`, `commit`, `push`, `fetch`, `pull`, `restore`) and shell output/cache/failure tails are redacted through the shared Secretlint + configured-value scanner; blocked content reports `[secret_detected]` without echoing the secret.
 - `snapshot`: skip reporting is now complete instead of silently capped. `create` returns `skipped_total`, `skipped_by_reason`, `skipped_truncated` and `warnings[]` (plus `truncated_reason: max_files | max_bytes`), and the manifest stores those counts so `list` can show them. Walk depth stays unlimited by default; optional `max_depth` reports deeper entries as `depth_limit`. Fixed schema defaults: `max_files` default 4000, `max_total_bytes` argument max 1024 MiB.
 - `snapshot action=list` accepts `search` (case-insensitive substring or simple `*` / `?` glob) and optional `id` to find captured files without dumping manifests. Returns compact `matches[]` (`id`, `label`, `created_at_ms`, `path`, `size`), `total_matches`, `truncated` and a hint on limits/no match; checkpoints are searched newest first. Unreadable indexes are only counted (`unreadable_count`) in search results so one bad checkpoint cannot flood the output; list without search shows their details.
+- Repository cleanup: removed internal-only references, obsolete manual smoke-test notes/files and their test script; external OCR is enabled only through `VENIRA_OCR_CONFIG`.
 
 ## 8.0.1 - 2026-12-27
 
@@ -23,7 +24,6 @@ Release notes for venira-mcp. The npm package omits this file.
 ### Other changes
 
 - `switch_workspace` is now listed in `minimal` mode (4 tools). Snippets still cannot re-root; the security profile still limits the target.
-- `screen_act` routes to a Sindra Studio window started with `--automation-bridge` (Windows): no real mouse or keyboard. `screen_inspect` of that window captures through the bridge (works while covered); element ids are checked by comparing the element's pixels.
 - Local `npm run bench:mcp` on 2026-12-25, estimated surface+task tokens: 25,616 (default), 16,428 (core), 5,011 (minimal).
 
 ## 7.0.0 - 2026-12-24
@@ -62,7 +62,7 @@ Release notes for venira-mcp. The npm package omits this file.
 
 ### `screen_inspect` external OCR (2026-12-23)
 
-- Optional RapidOCR engine with a custom recognition model (`~/.venira/ocr.json` or `VENIRA_OCR_CONFIG`); falls back to Windows.Media.Ocr. Lone icon glyphs read as Han are dropped, and box coordinates are no longer offset twice.
+- Optional RapidOCR engine with a custom recognition model (`VENIRA_OCR_CONFIG`); falls back to Windows.Media.Ocr. Lone icon glyphs read as Han are dropped, and box coordinates are no longer offset twice.
 - Unchanged frames reuse the last result, small changes re-read only the changed region, and `ocr_fallback=auto` skips OCR while the screen is changing a lot.
 
 ### Dependencies (2026-12-23)
@@ -84,7 +84,6 @@ Release notes for venira-mcp. The npm package omits this file.
 - **New action `drag`**: press the real mouse at `element_id` or `x`/`y`, move in `steps` (default 20, 2-120) after a `hold_ms` pause (default 120, max 3000), release at `to_element_id` or `to_x`/`to_y`. `button` is `left` or `right`. Moves are real `SendInput` mouse-move events with the button held, so apps that need `WM_MOUSEMOVE` while pressed (sliders, canvases, drag and drop) see a normal drag. The button is released in a `finally`, and pressing Escape aborts the move.
 - Needs `stealth: "off"`; in `auto` the chain stops with `[screen_stealth_unsupported]`. The stale-ID guard checks both the start and the end element. Windows only: other backends answer `[screen_unsupported]`.
 - Approval binding already hashes the whole action list, so a drag chain gets its own approval subject.
-- Manual smoke: `npx tsx scripts/smoke-drag.ts` opens a WinForms window, drags across it and compares the press and release points.
 
 ### Screen v3 - background capture, stale-ID guard, stealth act (2026-12-05)
 
