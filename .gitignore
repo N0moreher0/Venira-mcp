@@ -14,7 +14,7 @@ section*.txt
 /roadmap.txt
 /hot-fix-upgrade.txt
 /mcp_test_demo.txt
-
+package-lock.json
 # Owner-only notes, roadmap, progress tracking and local dev helpers
 /PUSH-NOTES.md
 /ROADMAP.md

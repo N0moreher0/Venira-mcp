@@ -302,7 +302,7 @@ export function newRaster(width: number, height: number): Raster {
 // ---------------------------------------------------------------------------
 // ASCII Vision: render a raster as a character grid with objects, shading,
 // labels at exact coordinates and #RRGGBB color semantics. Pure TypeScript;
-// zero packages. See screenshot_tool.md "ASCII Vision" for the spec.
+// zero packages.
 // ---------------------------------------------------------------------------
 
 /** The 8-level shade scale, dark -> light. */
