@@ -13,6 +13,8 @@ import { awaitApprovalGrant, buildApprovalPayload, parseApprovalWaitSeconds, red
 import { PLATFORM } from "./workspace.js";
 import { checkpointBeforeRestore, type RestoreCheckpoint } from "./restore-checkpoint.js";
 import { assertSecretUsable, getSecretValueSync, markSecretUsed, redactSecretValues } from "./secrets.js";
+import { redactSecretText } from "./secret-guard.js";
+import { preflightShellCommandSecrets } from "./git-secret-guard.js";
 import { parseBackgroundFlag } from "./env.js";
 import { errorWithData, resolveInWorkspace, type RustResponse } from "./corehost-common.js";
 import {
@@ -121,6 +123,7 @@ export async function opShellRun(
   const dryRun = [1, true, "1", "true"].includes(args.dry_run as number | boolean | string);
   if (!dryRun) recordDecision(decision);
   const parsed = parseShellCommand(command, { shell });
+  await preflightShellCommandSecrets({ command, parsed, cwd, root, shell });
   const approvalKey = commandKey(parsed);
   // Everything an approval covers: a grant only redeems for this exact call.
   const approvalBinding = approvals.bindingHash({
@@ -155,7 +158,7 @@ export async function opShellRun(
         kind: "shell_dry_run",
         data: {
           dry_run: true,
-          command: redactSecrets(command),
+          command: redactSecretValues(redactSecrets(command)),
           shell,
           cwd,
           tier: decision.tier,
@@ -192,6 +195,10 @@ export async function opShellRun(
   ) {
     const cached = getShellCache(command, cwd, shell);
     if (cached) {
+      const [cachedStdout, cachedStderr] = await Promise.all([
+        redactSecretText(cached.output),
+        redactSecretText(cached.error),
+      ]);
       return {
         status: "completed",
         result: {
@@ -203,8 +210,8 @@ export async function opShellRun(
             truncated: false,
             dropped_bytes: 0,
             timed_out: false,
-            stdout: redactSecretValues(cached.output),
-            stderr: redactSecretValues(cached.error),
+            stdout: cachedStdout.text,
+            stderr: cachedStderr.text,
             policy: { decision: decision.tier, rule: decision.rule, mode: decision.mode, approver },
           },
         },
@@ -289,7 +296,7 @@ export async function opShellRun(
     } else {
       const shellSubject = {
         tool: "shell_run",
-        command: redactSecrets(command),
+        command: redactSecretValues(redactSecrets(command)),
         shell,
         cwd,
         secretEnv: secretNames,
@@ -320,14 +327,14 @@ export async function opShellRun(
             data: {
               approval_required: true,
               approval_id: pendingId,
-              command: redactSecrets(command),
+              command: redactSecretValues(redactSecrets(command)),
               shell,
               cwd,
               rule: decision.rule,
               reason: decision.reason,
               mode: decision.mode,
               ...(waitMs > 0 ? { waited_ms: waitMs } : {}),
-              approval: buildApprovalPayload("shell", pending, shellSubject, redactSecrets(command)),
+              approval: buildApprovalPayload("shell", pending, shellSubject, redactSecretValues(redactSecrets(command))),
               note: `A human must run: ${pending.approve_command} (then retry once with approval_id). Do not loop or retry before they confirm.`,
             },
           },
@@ -450,7 +457,7 @@ export async function opShellRun(
   // A missing shell binary is not remembered: the command never ran, the
   // error already carries the install hint, and remembering it would hide
   // that hint behind a `repeated_failure` on the next call.
-  let outcomeRecorded = false;
+  let outcomePromise: Promise<void> | null = null;
   let shellMissing = false;
   let outputDecoded = false;
   /** Decode a UTF-16 stream (the WSL launcher), drop the ANSI colours and
@@ -471,23 +478,38 @@ export async function opShellRun(
     if (stdoutClean !== run.stdout_full) run.stdout_full = stdoutClean;
     if (stderrClean !== run.stderr_full) run.stderr_full = stderrClean;
   };
-  const noteOutcome = () => {
-    if (outcomeRecorded) return;
-    outcomeRecorded = true;
-    if (shellMissing) {
-      clearShellFailure(sessionId, fingerprint);
-      return;
+  const redactForCache = async (text: string): Promise<string> => {
+    try {
+      return (await redactSecretText(text)).text;
+    } catch {
+      return "[REDACTED]";
     }
-    if (run.exit_code !== 0 || run.timed_out) {
-      recordShellFailure(sessionId, fingerprint, {
-        exit_code: run.exit_code,
-        timed_out: run.timed_out,
-        stderr_tail: redactSecretValues(run.stderr_tail),
-        secretNames,
-      });
-    } else {
-      clearShellFailure(sessionId, fingerprint);
-    }
+  };
+  const noteOutcome = (): Promise<void> => {
+    if (outcomePromise) return outcomePromise;
+    outcomePromise = (async () => {
+      if (shellMissing) {
+        clearShellFailure(sessionId, fingerprint);
+        return;
+      }
+      if (run.exit_code !== 0 || run.timed_out) {
+        let stderrTail = redactSecretValues(redactSecrets(run.stderr_tail));
+        try {
+          stderrTail = (await redactSecretText(run.stderr_tail)).text;
+        } catch {
+          stderrTail = "[REDACTED]";
+        }
+        recordShellFailure(sessionId, fingerprint, {
+          exit_code: run.exit_code,
+          timed_out: run.timed_out,
+          stderr_tail: stderrTail,
+          secretNames,
+        });
+      } else {
+        clearShellFailure(sessionId, fingerprint);
+      }
+    })();
+    return outcomePromise;
   };
 
   child.stdout?.on("data", (chunk: Buffer) => {
@@ -536,7 +558,7 @@ export async function opShellRun(
   });
   // 'close' fires after stdio has flushed; a foreground caller must wait for it
   // or the last stdout/stderr chunk can be lost.
-  child.on("close", () => {
+  child.on("close", async () => {
     // 'close' is the only safe moment to trim tails and cache final output.
     // On Windows 'exit' can fire before the last 'data' events, so trimming at
     // 'exit' (or right after spawn on the async path) used to freeze empty
@@ -544,27 +566,23 @@ export async function opShellRun(
     decodeRunOutput();
     run.stdout_tail = trimTail(run.stdout_full);
     run.stderr_tail = trimTail(run.stderr_full);
-    noteOutcome();
+    await noteOutcome();
     if (run.exit_code === 0 && run.stdout_full.length < 10000) {
-      setShellCache(
-        command,
-        cwd,
-        redactSecretValues(run.stdout_full),
-        redactSecretValues(run.stderr_full),
-        run.exit_code ?? 0,
-        shell,
-      );
+      const [cachedOut, cachedErr] = await Promise.all([
+        redactForCache(run.stdout_full),
+        redactForCache(run.stderr_full),
+      ]);
+      setShellCache(command, cwd, cachedOut, cachedErr, run.exit_code ?? 0, shell);
     }
     resolveClosed();
   });
-  child.on("error", (error) => {
+  child.on("error", async (error) => {
     spawnError = error;
     shellMissing = isSpawnNotFound(error);
     // Foreground results return stderr_full, so the failure must be there too, not only in the tail.
     run.stderr_full = appendCapped(run.stderr_full, `[spawn error] ${error.message}\n`, MAX_OUTPUT_BYTES).text;
     run.running = false;
     run.finished_at = Date.now();
-    resolveClosed();
     run.exit_code = -1;
     run.process = null;
     run.stderr_tail = (run.stderr_tail + `\n[spawn error] ${error.message}`).slice(-TAIL_LIMIT);
@@ -572,7 +590,8 @@ export async function opShellRun(
       clearTimeout(run.timer);
       run.timer = null;
     }
-    noteOutcome();
+    await noteOutcome();
+    resolveClosed();
   });
 
   if (timeoutMs > 0) {
@@ -660,18 +679,20 @@ export async function opShellRun(
     decodeRunOutput();
     run.stdout_tail = trimTail(run.stdout_full);
     run.stderr_tail = trimTail(run.stderr_full);
-    noteOutcome();
+    await noteOutcome();
     if (run.exit_code === 0 && run.stdout_full.length < 10000) {
-      setShellCache(
-        command,
-        cwd,
-        redactSecretValues(run.stdout_full),
-        redactSecretValues(run.stderr_full),
-        run.exit_code ?? 0,
-        shell,
-      );
+      const [cachedOut, cachedErr] = await Promise.all([
+        redactForCache(run.stdout_full),
+        redactForCache(run.stderr_full),
+      ]);
+      setShellCache(command, cwd, cachedOut, cachedErr, run.exit_code ?? 0, shell);
     }
   }
+
+  const [finalStdout, finalStderr] = await Promise.all([
+    redactSecretText(foreground ? run.stdout_full : run.stdout_tail),
+    redactSecretText(foreground ? run.stderr_full : run.stderr_tail),
+  ]);
 
   return {
     status: "completed",
@@ -685,16 +706,16 @@ export async function opShellRun(
         ...(foreground
           ? {}
           : {
-              stdout_tail: redactSecretValues(run.stdout_tail),
-              stderr_tail: redactSecretValues(run.stderr_tail),
+              stdout_tail: finalStdout.text,
+              stderr_tail: finalStderr.text,
             }),
         truncated: run.stdout_full.length >= MAX_OUTPUT_BYTES || run.stderr_full.length >= MAX_OUTPUT_BYTES,
         dropped_bytes: run.dropped_bytes,
         timed_out: run.timed_out,
         ...(foreground
           ? {
-              stdout: redactSecretValues(run.stdout_full),
-              stderr: redactSecretValues(run.stderr_full),
+              stdout: finalStdout.text,
+              stderr: finalStderr.text,
             }
           : {}),
         ...(secretNames.length > 0 ? { secret_env: secretNames } : {}),
@@ -740,6 +761,10 @@ export async function opShellStatus(
     }
   }
 
+  const [stdoutTail, stderrTail] = await Promise.all([
+    redactSecretText(trimTail(run.stdout_full)),
+    redactSecretText(trimTail(run.stderr_full)),
+  ]);
   return {
     status: "completed",
     result: {
@@ -751,8 +776,8 @@ export async function opShellStatus(
         running: run.running,
         exit_code: run.exit_code,
         cancelled: run.cancelled,
-        stdout_tail: redactSecretValues(trimTail(run.stdout_full)),
-        stderr_tail: redactSecretValues(trimTail(run.stderr_full)),
+        stdout_tail: stdoutTail.text,
+        stderr_tail: stderrTail.text,
         truncated: run.stdout_full.length >= MAX_OUTPUT_BYTES || run.stderr_full.length >= MAX_OUTPUT_BYTES,
         dropped_bytes: run.dropped_bytes,
         timed_out: run.timed_out,

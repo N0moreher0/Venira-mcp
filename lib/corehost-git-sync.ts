@@ -10,6 +10,7 @@ import type { RustResponse } from "./corehost-common.js";
 import { isProtectedPath } from "./workspace.js";
 import { assertGitRef, assertWorkspaceRelativePaths, runGit } from "./git-local.js";
 import { redactUrls, resolveWorkspaceRepo } from "./corehost-git.js";
+import { redactSecretText, redactSecretsDeep } from "./secret-guard.js";
 
 type Args = Record<string, unknown>;
 
@@ -19,10 +20,19 @@ const sshEnv = () => (process.env.GIT_SSH_COMMAND ? {} : { env: { GIT_SSH_COMMAN
 
 const done = (kind: string, data: Record<string, unknown>): RustResponse => ({ status: "completed", result: { kind, data } });
 
+async function redactGitDetail(text: string): Promise<string> {
+  try {
+    return (await redactSecretText(redactUrls(text))).text;
+  } catch {
+    return "[REDACTED]";
+  }
+}
+
 async function run(args: string[], root: string, what: string): Promise<string> {
   const result = await runGit(args, root, { maxBuffer: 16 * 1024 * 1024, timeoutMs: NETWORK_TIMEOUT_MS, ...sshEnv() });
   if (result.exitCode !== 0) {
-    const detail = redactUrls(result.stderr.toString("utf8")).trim().split(/\r?\n/).slice(-3).join(" | ");
+    const rawDetail = redactUrls(result.stderr.toString("utf8")).trim().split(/\r?\n/).slice(-3).join(" | ");
+    const detail = await redactGitDetail(rawDetail);
     const code = result.exitCode === 124 ? "timeout" : /not possible to fast-forward|diverg|would be overwritten/i.test(detail) ? "conflict" : "invalid_request";
     throw new Error(`[${code}] git ${what} failed. ${detail || "git exited with " + result.exitCode}. Hint: run git action=status.`);
   }
@@ -52,7 +62,7 @@ export async function opGitFetch(args: Args, root: string): Promise<RustResponse
   await run(["fetch", "--no-recurse-submodules", remote], root, "fetch");
   const counts = await runGit(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], root);
   const [ahead, behind] = counts.exitCode === 0 ? counts.stdout.toString("utf8").trim().split(/\s+/).map(Number) : [null, null];
-  return done("git_fetch", { remote, branch, ahead, behind });
+  return done("git_fetch", await redactSecretsDeep({ remote, branch, ahead, behind }));
 }
 
 export async function opGitPull(args: Args, root: string): Promise<RustResponse> {
@@ -64,7 +74,7 @@ export async function opGitPull(args: Args, root: string): Promise<RustResponse>
   const before = await head();
   await run(["pull", "--ff-only", "--no-rebase", "--no-recurse-submodules", remote, branch], root, "pull");
   const after = await head();
-  return done("git_pull", { remote, branch, before, after, updated: before !== after, reason: sanitizeReason(args.reason) });
+  return done("git_pull", await redactSecretsDeep({ remote, branch, before, after, updated: before !== after, reason: sanitizeReason(args.reason) }));
 }
 
 export async function opGitShow(args: Args, root: string): Promise<RustResponse> {
@@ -82,7 +92,7 @@ export async function opGitShow(args: Args, root: string): Promise<RustResponse>
     data.patch = patch.slice(0, max);
     data.truncated = patch.length > max;
   }
-  return done("git_show", data);
+  return done("git_show", await redactSecretsDeep(data));
 }
 
 export async function opGitRestore(args: Args, root: string): Promise<RustResponse> {
@@ -99,5 +109,5 @@ export async function opGitRestore(args: Args, root: string): Promise<RustRespon
   }
   const staged = flag(args.staged);
   await run(["--literal-pathspecs", "restore", ...(staged ? ["--staged"] : []), "--", ...paths], root, "restore");
-  return done("git_restore", { staged, paths, reason: sanitizeReason(args.reason) });
+  return done("git_restore", await redactSecretsDeep({ staged, paths, reason: sanitizeReason(args.reason) }));
 }

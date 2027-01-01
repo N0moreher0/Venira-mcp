@@ -47,6 +47,7 @@ deploying:
   SHA-256, so a leaked `secrets.json` cannot be brute-forced offline for
   low-entropy values. Read-modify-write operations run under a cross-process
   lock, so concurrent `set` calls cannot silently drop each other.
+- **Git and shell credential guard.** Before local git commits/pushes (tool or shell) the server scans staged/tracked content, commit messages, command text and outgoing commits with Secretlint plus configured environment/secret-store values (including base64/URL-encoded forms), and refuses to continue on `[secret_detected]` without echoing the secret. Git and shell results — including cached output, background status and recorded failure tails — redact detected credentials as `[REDACTED]`. This is best-effort DLP, not a substitute for keeping real tokens out of workspaces and shell history; rotate anything that was ever exposed.
 - **Native module supply chain.** `better-sqlite3` is the only native
   dependency; its build scripts are allowlisted via `npm approve-scripts`
   so an npm v12 install can't be tricked into running an unapproved script.

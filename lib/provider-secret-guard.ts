@@ -1,13 +1,8 @@
-import { lintSource } from "@secretlint/core";
-import { creator as gitlabRule } from "@secretlint/secretlint-rule-gitlab";
-import { creator as recommendedRules } from "@secretlint/secretlint-rule-preset-recommend";
-import { getSecretValueSync, listSecrets } from "./secrets.js";
+import { configuredSecretValues, lintSecretText, secretVariants } from "./secret-guard.js";
 
 const MAX_SOURCE_BYTES = 1024 * 1024;
 const MAX_FIELDS = 2_048;
 const MAX_DEPTH = 16;
-const SENSITIVE_ENV_NAME =
-  /(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTHORIZATION|ACCESS[_-]?KEY|(?:DATABASE|DB|REDIS|MONGO|MYSQL|POSTGRES(?:QL)?)[_-]?(?:URL|URI|DSN|CONNECTION[_-]?STRING)|CONNECTION[_-]?(?:STRING|URI)|\bDSN\b)/i;
 
 type FieldValue = { field: string; value: string };
 type ScanDirection = "request" | "response";
@@ -33,29 +28,6 @@ function collectStrings(value: unknown, fields: FieldValue[], field: string, dep
     }
   }
   ancestors.delete(value);
-}
-
-function configuredSecretValues(): string[] {
-  const values = new Set<string>();
-  for (const [name, value] of Object.entries(process.env)) {
-    if (SENSITIVE_ENV_NAME.test(name) && typeof value === "string" && value.length >= 8) {
-      values.add(value);
-    }
-  }
-  for (const entry of listSecrets()) {
-    const value = getSecretValueSync(entry.name);
-    if (value && value.length >= 8) values.add(value);
-  }
-  return [...values];
-}
-
-function secretVariants(secret: string): string[] {
-  const variants = [secret];
-  if (secret.length >= 8) {
-    variants.push(Buffer.from(secret, "utf8").toString("base64"));
-    variants.push(encodeURIComponent(secret));
-  }
-  return variants;
 }
 
 function blockedError(
@@ -104,28 +76,12 @@ export async function assertProviderPayloadSafe(
     }
 
     if (source) {
-      const result = await lintSource({
-        source: { content: source, filePath: "provider-payload.txt", contentType: "text" },
-        options: {
-          config: {
-            rules: [
-              {
-                id: recommendedRules.meta.id,
-                rule: recommendedRules,
-                rules: [{ id: "@secretlint/secretlint-rule-filter-comments", disabled: true }],
-              },
-              { id: "@secretlint/secretlint-rule-gitlab", rule: gitlabRule },
-            ],
-          },
-          noPhysicFilePath: true,
-          maskSecrets: true,
-        },
-      });
-      for (const message of result.messages) {
-        const field = fields[message.loc.start.line - 1]?.field ?? "request";
+      const scanned = await lintSecretText(source, "provider-payload.txt");
+      for (const finding of scanned.findings) {
+        const field = fields[finding.line - 1]?.field ?? "request";
         findings.push({
           field,
-          rule: message.ruleId,
+          rule: finding.rule,
         });
       }
     }

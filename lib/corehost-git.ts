@@ -9,6 +9,8 @@ import { sanitizeReason } from "./snapshots.js";
 import type { RustResponse } from "./corehost-common.js";
 import { isProtectedPath } from "./workspace.js";
 import { resolveSecurityProfile } from "./security-profile.js";
+import { assertGitCommitSafe, assertGitPushSafe } from "./git-secret-guard.js";
+import { redactSecretText, redactSecretsDeep } from "./secret-guard.js";
 import {
   assertBranchName,
   assertGitRef,
@@ -89,7 +91,7 @@ function pathsAfterDoubleDash(paths: string[]): string[] {
 async function readStagedFiles(root: string): Promise<string[]> {
   const result = await runGit(["diff", "--cached", "--name-only", "-z"], root, { maxBuffer: 16 * 1024 * 1024 });
   if (result.exitCode !== 0) {
-    const detail = result.stderr.toString("utf8").trim();
+    const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
     throw new Error(`[invalid_request] Could not inspect the staged changes. ${detail || "git diff failed"}. Hint: run git_status and fix the repository state.`);
   }
   return result.stdout.toString("utf8").split("\0").filter(Boolean);
@@ -119,6 +121,14 @@ async function assertPathspecMatches(root: string, paths: string[]): Promise<voi
   }
 }
 
+async function redactGitDetail(text: string): Promise<string> {
+  try {
+    return (await redactSecretText(redactUrls(text))).text;
+  } catch {
+    return "[REDACTED]";
+  }
+}
+
 const FAILURE = (code: string, message: string) => {
   const withHint = /Hint:/.test(message) ? message : message + " Hint: run git_status and fix the input values.";
   throw new Error(`[${code}] ${withHint}`);
@@ -133,7 +143,7 @@ export async function opGitStatus(args: Args, root: string): Promise<RustRespons
   const paths = stringArray(args.paths, "paths");
   const result = await runGit(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", ...pathsAfterDoubleDash(paths)], root);
   if (result.exitCode !== 0) {
-    const detail = result.stderr.toString("utf8").trim();
+    const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
     FAILURE("invalid_request", `git status failed. ${detail || "git exited with " + result.exitCode}.`);
   }
   const parsed = parseStatusPorcelain(result.stdout);
@@ -158,11 +168,11 @@ export async function opGitStatus(args: Args, root: string): Promise<RustRespons
     status: "completed",
     result: {
       kind: "git_status",
-      data: {
+      data: await redactSecretsDeep({
         ...parsed,
         files: parsed.files.map((file) => ({ ...file, path: toPosix(file.path), old_path: file.old_path ? toPosix(file.old_path) : undefined })),
         reason: sanitizeReason(args.reason),
-      },
+      }),
     },
   };
 }
@@ -193,26 +203,24 @@ export async function opGitDiff(args: Args, root: string): Promise<RustResponse>
   const gitArgs = ["diff", "--no-color", "--no-ext-diff", `--unified=${contextLines}`, ...(staged ? ["--cached"] : []), ...pathsAfterDoubleDash(paths)];
   const result = await runGit(gitArgs, root, { maxBuffer: Math.max(32 * 1024 * 1024, maxBytes * 4) });
   if (result.exitCode !== 0) {
-    const detail = result.stderr.toString("utf8").trim();
+    const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
     FAILURE("invalid_request", `git diff failed. ${detail || "git exited with " + result.exitCode}.`);
   }
   const text = result.stdout.toString("utf8");
   const files = parseDiff(text);
   const patchBytes = result.stdout.length;
+  const data = await redactSecretsDeep({
+    staged,
+    context_lines: contextLines,
+    files: files.map((file) => ({ ...file, old_path: file.old_path ? toPosix(file.old_path) : null, new_path: file.new_path ? toPosix(file.new_path) : null })),
+    counts: diffSummary(files),
+    patch_bytes: patchBytes,
+    ...(includePatch ? { patch: text.length > maxBytes ? text.slice(0, maxBytes) : text, patch_truncated: text.length > maxBytes } : {}),
+    reason: sanitizeReason(args.reason),
+  });
   return {
     status: "completed",
-    result: {
-      kind: "git_diff",
-      data: {
-        staged,
-        context_lines: contextLines,
-        files: files.map((file) => ({ ...file, old_path: file.old_path ? toPosix(file.old_path) : null, new_path: file.new_path ? toPosix(file.new_path) : null })),
-        counts: diffSummary(files),
-        patch_bytes: patchBytes,
-        ...(includePatch ? { patch: text.length > maxBytes ? text.slice(0, maxBytes) : text, patch_truncated: text.length > maxBytes } : {}),
-        reason: sanitizeReason(args.reason),
-      },
-    },
+    result: { kind: "git_diff", data },
     ...(includePatch && patchBytes > maxBytes ? { truncated: true } : {}),
   };
 }
@@ -257,7 +265,7 @@ async function gitLogEntries(args: Args, root: string): Promise<Record<string, s
   ];
   const result = await runGit(gitArgs, root, { maxBuffer: 32 * 1024 * 1024 });
   if (result.exitCode !== 0) {
-    const detail = result.stderr.toString("utf8").trim();
+    const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
     FAILURE("invalid_request", `git log failed. ${detail || "git exited with " + result.exitCode}.`);
   }
   return result.stdout.toString("utf8").split("\x1e").map((token) => token.replace(/^\n+/, "").trim()).filter(Boolean).map(parseFormatRecord);
@@ -341,24 +349,26 @@ export async function opGitLog(args: Args, root: string): Promise<RustResponse> 
     const maxLines = intArg(args.max_lines, 1_000, 1, 5_000);
     const result = await runGit(["blame", "--line-porcelain", ...(ref ? [ref] : []), "--", rel], root, { maxBuffer: 16 * 1024 * 1024 });
     if (result.exitCode !== 0) {
-      const detail = result.stderr.toString("utf8").trim();
+      const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
       FAILURE("invalid_request", `git blame failed. ${detail || "git exited with " + result.exitCode}.`);
     }
     const entries = parseBlame(result.stdout.toString("utf8"), maxLines);
+    const data = await redactSecretsDeep({ mode: "blame", path: rel, ref: ref ?? "HEAD", lines: entries.length, entries, reason: sanitizeReason(args.reason) });
     return {
       status: "completed",
       result: {
         kind: "git_log",
-        data: { mode: "blame", path: rel, ref: ref ?? "HEAD", lines: entries.length, entries, reason: sanitizeReason(args.reason) },
+        data,
       },
     };
   }
   const commits = await gitLogEntries(args, root);
+  const data = await redactSecretsDeep({ mode: "log", commits, count: commits.length, reason: sanitizeReason(args.reason) });
   return {
     status: "completed",
     result: {
       kind: "git_log",
-      data: { mode: "log", commits, count: commits.length, reason: sanitizeReason(args.reason) },
+      data,
     },
   };
 }
@@ -419,19 +429,19 @@ export async function opGitBranch(args: Args, root: string): Promise<RustRespons
     if (includeRemote) argsList.push("--all");
     const result = await runGit(argsList, root);
     if (result.exitCode !== 0) {
-      const detail = result.stderr.toString("utf8").trim();
+      const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
       FAILURE("invalid_request", `git branch failed. ${detail || "git exited with " + result.exitCode}.`);
     }
     const branches = parseBranchFormat(result.stdout.toString("utf8"));
     const current = branches.find((branch) => branch.current)?.name ?? null;
     if (action === "current") {
-      return { status: "completed", result: { kind: "git_branch", data: { action, branch: current, reason: sanitizeReason(args.reason) } } };
+      return { status: "completed", result: { kind: "git_branch", data: await redactSecretsDeep({ action, branch: current, reason: sanitizeReason(args.reason) }) } };
     }
     return {
       status: "completed",
       result: {
         kind: "git_branch",
-        data: { action, current, branches, branch_count: branches.length, reason: sanitizeReason(args.reason) },
+        data: await redactSecretsDeep({ action, current, branches, branch_count: branches.length, reason: sanitizeReason(args.reason) }),
       },
     };
   }
@@ -448,11 +458,11 @@ export async function opGitBranch(args: Args, root: string): Promise<RustRespons
     const from = typeof args.from === "string" && args.from.trim() ? assertGitRef(args.from, "from") : undefined;
     const result = await runGit(["branch", name, ...(from ? [from] : [])], root);
     if (result.exitCode !== 0) {
-      const detail = result.stderr.toString("utf8").trim();
+      const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
       FAILURE("invalid_request", `git branch create failed. ${detail || "git exited with " + result.exitCode}.`);
     }
     const sha = (await runGit(["rev-parse", "--verify", `refs/heads/${name}`], root)).stdout.toString("utf8").trim();
-    return { status: "completed", result: { kind: "git_branch", data: { action: "create", branch: name, created: true, commit: sha, short_sha: sha.slice(0, 12), reason: sanitizeReason(args.reason) } } };
+    return { status: "completed", result: { kind: "git_branch", data: await redactSecretsDeep({ action: "create", branch: name, created: true, commit: sha, short_sha: sha.slice(0, 12), reason: sanitizeReason(args.reason) }) } };
   }
 
   if (action === "switch") {
@@ -462,10 +472,10 @@ export async function opGitBranch(args: Args, root: string): Promise<RustRespons
     }
     const result = await runGit(["switch", name], root);
     if (result.exitCode !== 0) {
-      const detail = result.stderr.toString("utf8").trim();
+      const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
       FAILURE("invalid_request", `git switch failed. ${detail || "git exited with " + result.exitCode}.`);
     }
-    return { status: "completed", result: { kind: "git_branch", data: { action, branch: name, switched: true, reason: sanitizeReason(args.reason) } } };
+    return { status: "completed", result: { kind: "git_branch", data: await redactSecretsDeep({ action, branch: name, switched: true, reason: sanitizeReason(args.reason) }) } };
   }
 
   if (action === "delete") {
@@ -477,10 +487,10 @@ export async function opGitBranch(args: Args, root: string): Promise<RustRespons
     const sha = (await runGit(["rev-parse", "--verify", `refs/heads/${name}`], root)).stdout.toString("utf8").trim();
     const result = await runGit(["branch", force ? "-D" : "-d", name], root);
     if (result.exitCode !== 0) {
-      const detail = result.stderr.toString("utf8").trim();
+      const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
       FAILURE("conflict", `Branch ${name} was not deleted. ${detail || "git exited with " + result.exitCode}.`);
     }
-    return { status: "completed", result: { kind: "git_branch", data: { action: "delete", branch: name, deleted: true, commit: sha, short_sha: sha.slice(0, 12), force, reason: sanitizeReason(args.reason) } } };
+    return { status: "completed", result: { kind: "git_branch", data: await redactSecretsDeep({ action: "delete", branch: name, deleted: true, commit: sha, short_sha: sha.slice(0, 12), force, reason: sanitizeReason(args.reason) }) } };
   }
 
   throw new Error("[invalid_request] action must be list|current|create|switch|delete. Hint: pass action=list to see branches.");
@@ -499,11 +509,16 @@ export async function opGitCommit(args: Args, root: string): Promise<RustRespons
   const paths = stringArray(args.paths, "paths");
   const allowEmpty = flagBool(args.allow_empty);
   const amend = flagBool(args.amend);
+  await assertGitCommitSafe(root, "git_commit", {
+    messages: [{ field: "commit message", text: message }],
+    staged: false,
+  });
   if (paths.length > 0) {
     await assertPathspecMatches(root, paths);
+    await assertGitCommitSafe(root, "git_commit", { commitPaths: paths });
     const add = await runGit(["add", "--", ...paths], root);
     if (add.exitCode !== 0) {
-      const detail = add.stderr.toString("utf8").trim();
+      const detail = await redactGitDetail(add.stderr.toString("utf8").trim());
       FAILURE("invalid_request", `git add failed. ${detail || "git exited with " + add.exitCode}.`);
     }
   }
@@ -511,19 +526,21 @@ export async function opGitCommit(args: Args, root: string): Promise<RustRespons
   if (staged.length === 0 && !allowEmpty && !amend) {
     throw new Error("[invalid_request] No staged changes to commit. Hint: pass paths to stage files, or run git add first.");
   }
+  await assertGitCommitSafe(root, "git_commit");
   const result = await runGit(["commit", ...(amend ? ["--amend"] : []), ...(allowEmpty ? ["--allow-empty"] : []), "-m", message], root, { maxBuffer: 16 * 1024 * 1024 });
   if (result.exitCode !== 0) {
-    const detail = result.stderr.toString("utf8").trim();
+    const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
     FAILURE("invalid_request", `git commit failed. ${detail || "git exited with " + result.exitCode}.`);
   }
   const sha = (await runGit(["rev-parse", "HEAD"], root)).stdout.toString("utf8").trim();
   const files = (await runGit(["show", "--name-only", "--format=", "-z", "HEAD"], root)).stdout.toString("utf8").split("\0").filter(Boolean);
   const summary = result.stdout.toString("utf8").trim() || result.stderr.toString("utf8").trim();
+  const commitData = await redactSecretsDeep({ sha, short_sha: sha.slice(0, 12), amend, subject: message.split(/\r?\n/, 1)[0], files_changed: files.length, files, summary, reason: sanitizeReason(args.reason) });
   return {
     status: "completed",
     result: {
       kind: "git_commit",
-      data: { sha, short_sha: sha.slice(0, 12), amend, subject: message.split(/\r?\n/, 1)[0], files_changed: files.length, files, summary, reason: sanitizeReason(args.reason) },
+      data: commitData,
     },
   };
 }
@@ -567,11 +584,11 @@ export async function opGitStash(args: Args, root: string): Promise<RustResponse
   if (action === "list") {
     const result = await runGit(["stash", "list", "--format=%gd%x00%H%x00%an%x00%ae%x00%aI%x00%s%x1e"], root);
     if (result.exitCode !== 0) {
-      const detail = result.stderr.toString("utf8").trim();
+      const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
       FAILURE("invalid_request", `git stash list failed. ${detail || "git exited with " + result.exitCode}.`);
     }
     const entries = parseStashList(result.stdout.toString("utf8"));
-    return { status: "completed", result: { kind: "git_stash", data: { action, entries, count: entries.length, reason: sanitizeReason(args.reason) } } };
+    return { status: "completed", result: { kind: "git_stash", data: await redactSecretsDeep({ action, entries, count: entries.length, reason: sanitizeReason(args.reason) }) } };
   }
   if (action === "show") {
     const result = await runGit(["stash", "show", "--name-only", selector], root);
@@ -579,7 +596,7 @@ export async function opGitStash(args: Args, root: string): Promise<RustResponse
       throw new Error(`[not_found] Stash not found or not readable: ${selector}. Hint: list stashes with action=list.`);
     }
     const files = result.stdout.toString("utf8").split(/\r?\n/).map((line) => toPosix(line.trim())).filter(Boolean);
-    return { status: "completed", result: { kind: "git_stash", data: { action, selector, files, count: files.length, reason: sanitizeReason(args.reason) } } };
+    return { status: "completed", result: { kind: "git_stash", data: await redactSecretsDeep({ action, selector, files, count: files.length, reason: sanitizeReason(args.reason) }) } };
   }
   if (action === "push") {
     const paths = stringArray(args.paths, "paths");
@@ -588,13 +605,13 @@ export async function opGitStash(args: Args, root: string): Promise<RustResponse
     const includeUntracked = flagBool(args.include_untracked);
     const result = await runGit(["stash", "push", ...(includeUntracked ? ["-u"] : []), ...(message ? ["-m", message] : []), ...pathsAfterDoubleDash(paths)], root, { maxBuffer: 16 * 1024 * 1024 });
     if (result.exitCode !== 0) {
-      const detail = result.stderr.toString("utf8").trim();
+      const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
       FAILURE("invalid_request", `git stash push failed. ${detail || "git exited with " + result.exitCode}.`);
     }
     const output = result.stdout.toString("utf8").trim();
     const pushed = output.length > 0 && !/No local changes/i.test(output);
     const remaining = pushed ? (await runGit(["stash", "list", "--format=%gd%x1e"], root)).stdout.toString("utf8").split("\x1e").map((v) => v.trim()).filter(Boolean) : [];
-    return { status: "completed", result: { kind: "git_stash", data: { action, pushed, message: message ?? null, selector: remaining[0] ?? null, output, reason: sanitizeReason(args.reason) } } };
+    return { status: "completed", result: { kind: "git_stash", data: await redactSecretsDeep({ action, pushed, message: message ?? null, selector: remaining[0] ?? null, output, reason: sanitizeReason(args.reason) }) } };
   }
   const verified = await runGit(["stash", "list", "--format=%gd"], root);
   const names = verified.stdout.toString("utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -604,14 +621,14 @@ export async function opGitStash(args: Args, root: string): Promise<RustResponse
   if (action === "apply" || action === "pop" || action === "drop") {
     const result = await runGit(["stash", action, selector], root, { maxBuffer: 16 * 1024 * 1024 });
     if (result.exitCode !== 0) {
-      const detail = result.stderr.toString("utf8").trim();
+      const detail = await redactGitDetail(result.stderr.toString("utf8").trim());
       FAILURE("invalid_request", `git stash ${action} failed. ${detail || "git exited with " + result.exitCode}.`);
     }
     return {
       status: "completed",
       result: {
         kind: "git_stash",
-        data: { action, selector, applied: action !== "drop", dropped: action === "pop" || action === "drop", output: result.stdout.toString("utf8").trim(), reason: sanitizeReason(args.reason) },
+        data: await redactSecretsDeep({ action, selector, applied: action !== "drop", dropped: action === "pop" || action === "drop", output: result.stdout.toString("utf8").trim(), reason: sanitizeReason(args.reason) }),
       },
     };
   }
@@ -697,6 +714,7 @@ export async function opGitPush(args: Args, root: string): Promise<RustResponse>
     }
   }
 
+  await assertGitPushSafe(root, "git_push", { refs: [`refs/heads/${branch}`], tags });
   const gitArgs = [
     "push",
     "--porcelain",
@@ -713,7 +731,7 @@ export async function opGitPush(args: Args, root: string): Promise<RustResponse>
     ...(process.env.GIT_SSH_COMMAND ? {} : { env: { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" } }),
   });
   const stdout = result.stdout.toString("utf8");
-  const stderr = redactUrls(result.stderr.toString("utf8")).trim();
+  const stderr = await redactGitDetail(result.stderr.toString("utf8").trim());
   const updates = parsePushPorcelain(stdout);
   const rejected = updates.filter((u) => u.status === "rejected");
 
@@ -735,21 +753,22 @@ export async function opGitPush(args: Args, root: string): Promise<RustResponse>
   }
 
   const pushedRefs = updates.filter((u) => ["pushed", "new", "forced", "deleted"].includes(u.status));
+  const pushData = await redactSecretsDeep({
+    remote,
+    branch,
+    dry_run: dryRun,
+    set_upstream: setUpstream,
+    tags,
+    pushed: !dryRun && pushedRefs.length > 0,
+    up_to_date: updates.length > 0 && pushedRefs.length === 0,
+    updates,
+    reason: sanitizeReason(args.reason),
+  });
   return {
     status: "completed",
     result: {
       kind: "git_push",
-      data: {
-        remote,
-        branch,
-        dry_run: dryRun,
-        set_upstream: setUpstream,
-        tags,
-        pushed: !dryRun && pushedRefs.length > 0,
-        up_to_date: updates.length > 0 && pushedRefs.length === 0,
-        updates,
-        reason: sanitizeReason(args.reason),
-      },
+      data: pushData,
     },
   };
 }
