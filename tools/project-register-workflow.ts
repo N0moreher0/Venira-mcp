@@ -103,12 +103,19 @@ export function registerWorkflowTools(server: McpServer, deps: WorkflowToolsDeps
           .max(64)
           .optional()
           .describe("Workspace-relative paths to capture (default ['.'] = whole workspace; scope narrowly). For restore: subset to restore."),
+        max_depth: z
+          .number()
+          .int()
+          .min(1)
+          .max(256)
+          .optional()
+          .describe("Create only: max directory depth below each paths[] entry (root = 0). Default unlimited; deeper entries are reported as skipped depth_limit."),
         exclude: z.array(z.string()).max(64).optional().describe("Extra directory/file names to skip."),
         respect_default_excludes: flag01
           .optional()
           .describe("true (default) skips standard generated/cache directories; false disables those exclusions."),
-        max_files: z.number().int().min(1).max(20000).optional().describe("Max files captured (default 20000, max 20000)."),
-        max_total_bytes: z.number().int().min(1).max(512 * 1024 * 1024).optional().describe("Max total bytes captured (default and max 512 MiB)."),
+        max_files: z.number().int().min(1).max(20000).optional().describe("Max files captured (default 4000, or workspace venira.config.json snapshot.maxFiles, max 20000)."),
+        max_total_bytes: z.number().int().min(1).max(1024 * 1024 * 1024).optional().describe("Max total bytes captured (argument max 1024 MiB; default VENIRA_SNAPSHOT_MAX_MB or 1024 MiB)."),
         dry_run: flag01.optional().describe("restore only: true previews path/size changes without writing."),
         verify: flag01
           .optional()

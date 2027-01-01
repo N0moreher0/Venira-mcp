@@ -4,6 +4,8 @@ Release notes for venira-mcp. The npm package omits this file.
 
 ## Unreleased
 
+- `snapshot`: skip reporting is now complete instead of silently capped. `create` returns `skipped_total`, `skipped_by_reason`, `skipped_truncated` and `warnings[]` (plus `truncated_reason: max_files | max_bytes`), and the manifest stores those counts so `list` can show them. Walk depth stays unlimited by default; optional `max_depth` reports deeper entries as `depth_limit`. Fixed schema defaults: `max_files` default 4000, `max_total_bytes` argument max 1024 MiB.
+
 ## 8.0.1 - 2026-12-27
 
 - Fixed MCP tool annotations so clients ask before changes to existing state: `edit_file`, `copy_path` (`overwrite`), `git` (`restore`, `stash`) and `github_connect` (`replace_existing`) are now `destructiveHint: true`; `shell_status` in `minimal` mode, which can cancel a run, is no longer `readOnlyHint: true`.

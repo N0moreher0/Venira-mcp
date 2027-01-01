@@ -22,7 +22,7 @@ import crypto from "node:crypto";
 import { resolveWithin, SPAWN_WORKSPACE } from "./workspace.js";
 import type { RustResponse } from "./output.js";
 import { MANIFEST_VERSION, MAX_TOTAL_BYTES, KEEP_CHECKPOINTS, MAX_DELETE_EXTRA, effectiveMaxFiles, DEFAULT_EXCLUDES, snapshotDataDir, indexPath, blobRoot, blobPath, protectedPrefixes, isProtected, isAuditDbFile, newId, validId, sanitizeReason, type SnapshotManifest, readManifest, readManifestOwner, writeManifest, listManifests, listManifestsDetailed, hashBuffer, fileSignature, normalizeRel, pathHasSymlinkAncestor } from "./snapshot-store.js";
-import { walkForSnapshot, storeBlob } from "./snapshot-walk.js";
+import { walkForSnapshot, storeBlob, WALK_SKIP_DETAIL_LIMIT } from "./snapshot-walk.js";
 import { runMirrorAfterCreate } from "./snapshot-mirror.js";
 export { snapshotDataDir, sanitizeReason, type SnapshotManifest } from "./snapshot-store.js";
 
@@ -49,6 +49,10 @@ export async function opSnapshotCreate(
     1,
     Math.min(MAX_TOTAL_BYTES, Number(args.max_total_bytes ?? MAX_TOTAL_BYTES) || MAX_TOTAL_BYTES),
   );
+  const rawMaxDepth = Number(args.max_depth);
+  const maxDepth = args.max_depth !== undefined && Number.isFinite(rawMaxDepth) && rawMaxDepth >= 1
+    ? Math.floor(rawMaxDepth)
+    : undefined;
 
   const roots = requested.map((p) => resolveWithin(root, p));
   const rootStats = await Promise.all(roots.map((abs) => fileSignature(abs)));
@@ -80,6 +84,7 @@ export async function opSnapshotCreate(
     maxFiles,
     maxTotalBytes,
     protectedPrefixes: protectedDirs,
+    maxDepth,
   });
 
   const manifest: SnapshotManifest = {
@@ -92,10 +97,14 @@ export async function opSnapshotCreate(
     files: [],
     dirs: walk.dirs,
     skipped: walk.skipped,
+    skipped_total: walk.skipped_total,
+    skipped_by_reason: walk.skipped_by_reason,
+    skipped_truncated: walk.skipped_truncated,
     file_count: 0,
     total_bytes: 0,
     new_blob_bytes: 0,
     truncated: walk.truncated,
+    truncated_reason: walk.truncated_reason,
   };
 
   // Hash/store with bounded concurrency: the walk is I/O bound on Windows, so
@@ -129,7 +138,12 @@ export async function opSnapshotCreate(
   for (let i = 0; i < results.length; i += 1) {
     const stored = results[i];
     if (!stored) {
-      if (manifest.skipped.length < 200) manifest.skipped.push({ path: walk.files[i], reason: "unreadable" });
+      const reason = "unreadable";
+      manifest.skipped_total = (manifest.skipped_total ?? 0) + 1;
+      const byReason = (manifest.skipped_by_reason ??= {});
+      byReason[reason] = (byReason[reason] ?? 0) + 1;
+      if (manifest.skipped.length < WALK_SKIP_DETAIL_LIMIT) manifest.skipped.push({ path: walk.files[i], reason });
+      else manifest.skipped_truncated = true;
       continue;
     }
     manifest.files.push({ path: stored.rel, sha256: stored.sha256, size: stored.size, mtime_ms: stored.mtimeMs });
@@ -157,6 +171,29 @@ export async function opSnapshotCreate(
   // Optional off-machine copy: best-effort, bounded, never changes this checkpoint's status.
   const mirror = await runMirrorAfterCreate(root);
 
+  const skippedTotal = manifest.skipped_total ?? manifest.skipped.length;
+  const skippedByReason = manifest.skipped_by_reason ?? {};
+  const skippedShown = manifest.skipped.slice(0, 50);
+  const skippedTruncated = manifest.skipped_truncated === true || manifest.skipped.length > skippedShown.length;
+  const warnings: string[] = [];
+  if (skippedTotal > 0) {
+    const summary = Object.entries(skippedByReason)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([reason, count]) => `${reason}=${count}`)
+      .join(", ");
+    warnings.push(
+      `Skipped ${skippedTotal} path(s)${summary ? ` (${summary})` : ""}${skippedTruncated ? "; skipped details truncated" : ""}.`,
+    );
+  }
+  if (manifest.truncated) {
+    const limitName = manifest.truncated_reason === "max_bytes"
+      ? "max_total_bytes"
+      : manifest.truncated_reason === "max_files"
+        ? "max_files"
+        : "max_files/max_total_bytes";
+    warnings.push(`Checkpoint truncated by ${limitName}. Narrow paths or raise the limit.`);
+  }
+
   return {
     status: "completed",
     result: {
@@ -172,12 +209,15 @@ export async function opSnapshotCreate(
         new_blob_bytes: manifest.new_blob_bytes,
         dirs: manifest.dirs.length,
         truncated: manifest.truncated,
-        skipped: manifest.skipped.slice(0, 50),
+        ...(manifest.truncated_reason ? { truncated_reason: manifest.truncated_reason } : {}),
+        skipped: skippedShown,
+        skipped_total: skippedTotal,
+        skipped_by_reason: skippedByReason,
+        skipped_truncated: skippedTruncated,
+        warnings: warnings.length > 0 ? warnings : undefined,
         store: snapshotDataDir(),
         ...(mirror ? { mirror } : {}),
-        hint: manifest.truncated
-          ? "Checkpoint truncated by max_files/max_total_bytes. Narrow paths or raise the limits."
-          : undefined,
+        hint: warnings.length > 0 ? warnings.join(" ") : undefined,
       },
     },
     truncated: manifest.truncated,
@@ -195,6 +235,9 @@ export async function opSnapshotList(args: Record<string, unknown>): Promise<Rus
     total_bytes: m.total_bytes,
     roots: m.roots.map((r) => r.path),
     truncated: m.truncated,
+    ...(m.truncated_reason ? { truncated_reason: m.truncated_reason } : {}),
+    skipped_total: m.skipped_total ?? m.skipped.length,
+    ...(m.skipped_truncated ? { skipped_truncated: true } : {}),
     workspace_match: m.workspace === SPAWN_WORKSPACE,
   }));
   return {

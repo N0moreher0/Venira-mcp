@@ -290,5 +290,110 @@ await check("gc_resumes_and_sweeps_orphans_once_nothing_is_unreadable", async ()
   assert.equal(health.unreadable, 0);
 });
 
+// ---------------------------------------------------------------------------
+// Walk depth, skip accounting and truncation reporting
+// ---------------------------------------------------------------------------
+
+const deepRel = "deep/level1/level2/level3/level4/level5/level6/level7/level8/deep.txt";
+
+await check("deep_files_beyond_five_levels_are_captured_by_root_dot", async () => {
+  const base = path.join(workspaceDir, "deep");
+  let dir = base;
+  for (let i = 1; i <= 8; i += 1) dir = path.join(dir, `level${i}`);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, "deep.txt"), "deep-content\n");
+  const created = dataOf(await snapshots.opSnapshotCreate({ paths: ["."], label: "deep" }, workspaceDir));
+  const manifest = await store.readManifest(String(created.id));
+  assert.ok(manifest.files.some((file) => file.path === deepRel), "8-level deep file must be captured by root .");
+  assert.equal(created.truncated, false);
+  assert.equal(created.skipped_total, 0);
+  assert.equal(created.warnings, undefined);
+  await snapshots.opSnapshotDelete({ id: String(created.id) }, workspaceDir);
+});
+
+await check("explicit_deep_file_path_is_captured", async () => {
+  const created = dataOf(await snapshots.opSnapshotCreate({ paths: [deepRel], label: "deep file" }, workspaceDir));
+  assert.equal(created.file_count, 1);
+  const manifest = await store.readManifest(String(created.id));
+  assert.equal(manifest.files[0].path, deepRel);
+  await snapshots.opSnapshotDelete({ id: String(created.id) }, workspaceDir);
+});
+
+await check("max_depth_skips_deeper_entries_and_reports_depth_limit", async () => {
+  const created = dataOf(await snapshots.opSnapshotCreate({ paths: ["."], max_depth: 3, label: "depth cap" }, workspaceDir));
+  assert.equal(created.truncated, false);
+  const byReason = created.skipped_by_reason as Record<string, number>;
+  assert.ok(Number(byReason.depth_limit) >= 1, JSON.stringify(byReason));
+  assert.ok(Number(created.skipped_total) >= Number(byReason.depth_limit));
+  assert.ok((created.warnings as string[]).some((w) => /depth_limit/.test(w)), JSON.stringify(created.warnings));
+  const manifest = await store.readManifest(String(created.id));
+  assert.equal(manifest.skipped_total, created.skipped_total);
+  assert.equal(manifest.skipped_by_reason?.depth_limit, byReason.depth_limit);
+  assert.equal(manifest.files.some((file) => file.path === deepRel), false);
+  await snapshots.opSnapshotDelete({ id: String(created.id) }, workspaceDir);
+});
+
+await check("skipped_totals_are_complete_past_the_detail_cap", async () => {
+  const skipsDir = path.join(workspaceDir, "skips");
+  await mkdir(skipsDir, { recursive: true });
+  await Promise.all(
+    Array.from({ length: 230 }, (_, i) => writeFile(path.join(skipsDir, `f${String(i).padStart(3, "0")}.pdb`), "x")),
+  );
+  const created = dataOf(await snapshots.opSnapshotCreate({ paths: ["skips"], label: "many skips" }, workspaceDir));
+  assert.equal(created.file_count, 0);
+  assert.equal(created.skipped_total, 230);
+  assert.equal((created.skipped_by_reason as Record<string, number>)["excluded:rust_pdb"], 230);
+  assert.equal(created.skipped_truncated, true);
+  assert.equal((created.skipped as unknown[]).length, 50);
+  assert.ok((created.warnings as string[]).some((w) => /230/.test(w) && /truncated/.test(w)), JSON.stringify(created.warnings));
+  const manifest = await store.readManifest(String(created.id));
+  assert.equal(manifest.skipped.length, 200);
+  assert.equal(manifest.skipped_truncated, true);
+  assert.equal(manifest.skipped_total, 230);
+  await snapshots.opSnapshotDelete({ id: String(created.id) }, workspaceDir);
+  await rm(skipsDir, { recursive: true, force: true });
+});
+
+await check("max_files_truncation_reports_reason_and_warning", async () => {
+  const created = dataOf(await snapshots.opSnapshotCreate({ paths: ["."], max_files: 2, label: "max files" }, workspaceDir));
+  assert.equal(created.file_count, 2);
+  assert.equal(created.truncated, true);
+  assert.equal(created.truncated_reason, "max_files");
+  assert.ok((created.warnings as string[]).some((w) => /max_files/.test(w)), JSON.stringify(created.warnings));
+  assert.match(String(created.hint), /max_files/);
+  const manifest = await store.readManifest(String(created.id));
+  assert.equal(manifest.truncated_reason, "max_files");
+  await snapshots.opSnapshotDelete({ id: String(created.id) }, workspaceDir);
+});
+
+await check("max_total_bytes_truncation_reports_reason", async () => {
+  const created = dataOf(
+    await snapshots.opSnapshotCreate({ paths: ["a.txt"], max_total_bytes: 1, label: "max bytes" }, workspaceDir),
+  );
+  assert.equal(created.file_count, 0);
+  assert.equal(created.truncated, true);
+  assert.equal(created.truncated_reason, "max_bytes");
+  assert.ok((created.warnings as string[]).some((w) => /max_total_bytes/.test(w)), JSON.stringify(created.warnings));
+  const manifest = await store.readManifest(String(created.id));
+  assert.equal(manifest.truncated_reason, "max_bytes");
+  await snapshots.opSnapshotDelete({ id: String(created.id) }, workspaceDir);
+});
+
+await check("legacy_manifest_without_skip_accounting_stays_readable", async () => {
+  const LEGACY_ID = "snap-20990101-000007-legc";
+  const legacy = { ...manifestB, id: LEGACY_ID } as Record<string, unknown>;
+  delete legacy.skipped_total;
+  delete legacy.skipped_by_reason;
+  delete legacy.skipped_truncated;
+  delete legacy.truncated_reason;
+  await writeManifestJson(LEGACY_ID, legacy);
+  const read = await store.readManifest(LEGACY_ID);
+  assert.equal(read.skipped_total, undefined);
+  const list = dataOf(await snapshots.opSnapshotList({}));
+  const row = (list.checkpoints as Array<{ id: string; skipped_total?: number }>).find((entry) => entry.id === LEGACY_ID);
+  assert.equal(row?.skipped_total, read.skipped.length);
+  await snapshots.opSnapshotDelete({ id: LEGACY_ID }, workspaceDir);
+});
+
 await rm(tempDir, { recursive: true, force: true });
 console.log(`Snapshot lifecycle tests passed (${checks} checks).`);

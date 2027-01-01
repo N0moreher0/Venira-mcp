@@ -1,15 +1,15 @@
 {
   "expert": {
     "tool_count": 42,
-    "total_bytes": 69993
+    "total_bytes": 70509
   },
   "default": {
     "tool_count": 31,
-    "total_bytes": 53193
+    "total_bytes": 53709
   },
   "minimal": {
     "tool_count": 4,
-    "total_bytes": 14229
+    "total_bytes": 14214
   },
   "tools": {
     "apply_patch": 1886,
@@ -19,16 +19,16 @@
     "ci_status": 1998,
     "ci_trigger": 1544,
     "ci_wait": 2597,
-    "copy_path": 1347,
+    "copy_path": 1346,
     "create": 922,
     "delete_path": 882,
     "dependency_graph": 1896,
     "diff_files": 969,
-    "edit_file": 2991,
+    "edit_file": 2990,
     "execute_js": 1589,
     "get_file_info": 937,
-    "git": 7189,
-    "github_connect": 1243,
+    "git": 7178,
+    "github_connect": 1242,
     "health": 1155,
     "list_files": 915,
     "memory": 1359,
@@ -47,9 +47,9 @@
     "secret": 2103,
     "shell_cancel": 661,
     "shell_cancel_session": 437,
-    "shell_run": 3102,
+    "shell_run": 3092,
     "shell_status": 803,
-    "snapshot": 2717,
+    "snapshot": 3247,
     "switch_workspace": 1243,
     "symbol_references": 1426,
     "trace_status": 567,

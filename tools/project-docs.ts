@@ -209,10 +209,10 @@ export const TOOL_DOCS: Record<string, ToolDoc> = {
     out: "matched, summary, diagnoses[] {title, likely_cause, suggested_fix[], next_actions[]}.",
   },
   snapshot: {
-    about: "Checkpoint and roll back workspace files. action: create (label, paths) | list | restore (id) | delete (id) | mirror (copy to VENIRA_SNAPSHOT_MIRROR_DIR).",
-    use: "before multi-file refactors or overwriting/deleting files git does not hold. Keep paths narrow and check file_count and skipped. Roll back with restore dry_run=true, then restore with verify=true.",
+    about: "Checkpoint and roll back workspace files. action: create (label, paths, optional max_depth) | list | restore (id) | delete (id) | mirror (copy to VENIRA_SNAPSHOT_MIRROR_DIR).",
+    use: "before multi-file refactors or overwriting/deleting files git does not hold. Keep paths narrow and check file_count, skipped_total and warnings. Depth is unlimited by default; max_depth only skips deeper entries with an explicit depth_limit report. Roll back with restore dry_run=true, then restore with verify=true.",
     avoid: "tiny single-file edits or states git already holds.",
-    out: "create: id, file_count, total_bytes, truncated, skipped[]. restore: restored[], deleted_count, skipped[].",
+    out: "create: id, file_count, total_bytes, truncated, truncated_reason, skipped[], skipped_total, skipped_by_reason, skipped_truncated, warnings[]. restore: restored[], deleted_count, skipped[].",
   },
   detect_harnesses: {
     about: "Find MCP client configs on this machine, for the harnesses install_self supports.",

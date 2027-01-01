@@ -298,10 +298,17 @@ export type SnapshotManifest = {
   files: Array<{ path: string; sha256: string; size: number; mtime_ms: number }>;
   dirs: string[];
   skipped: Array<{ path: string; reason: string }>;
+  /** Full skip accounting; older manifests only have the capped `skipped` array. */
+  skipped_total?: number;
+  /** Counts per stable skip reason key. */
+  skipped_by_reason?: Record<string, number>;
+  /** True when `skipped` stopped recording entries at its cap. */
+  skipped_truncated?: boolean;
   file_count: number;
   total_bytes: number;
   new_blob_bytes: number;
   truncated: boolean;
+  truncated_reason?: "max_files" | "max_bytes";
 };
 
 export async function readManifest(id: string): Promise<SnapshotManifest> {

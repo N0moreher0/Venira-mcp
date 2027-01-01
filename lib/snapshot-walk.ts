@@ -7,12 +7,24 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { MAX_FILE_BYTES, SNAPSHOT_FILE_EXCLUDE_PATTERNS, ensureStoreMeta, blobPath, protectedPrefixes, isProtected, isAuditDbFile, hashBuffer, normalizeRel } from "./snapshot-store.js";
 
-type WalkResult = {
+export type WalkTruncationReason = "max_files" | "max_bytes";
+
+export type WalkResult = {
   files: string[];
   dirs: string[];
   skipped: Array<{ path: string; reason: string }>;
+  /** Total skipped entries, including ones beyond the detailed list cap. */
+  skipped_total: number;
+  /** Counts per stable reason key (e.g. too_large, excluded, depth_limit). */
+  skipped_by_reason: Record<string, number>;
+  /** True when the detailed `skipped` list hit its cap and stopped recording entries. */
+  skipped_truncated: boolean;
   truncated: boolean;
+  truncated_reason?: WalkTruncationReason;
 };
+
+/** Cap on detailed skip entries in one walk; totals are still counted past it. */
+export const WALK_SKIP_DETAIL_LIMIT = 200;
 
 export async function walkForSnapshot(options: {
   root: string;
@@ -21,23 +33,41 @@ export async function walkForSnapshot(options: {
   maxFiles: number;
   maxTotalBytes: number;
   protectedPrefixes: string[];
+  /** Max directory depth below each root (root = depth 0). Omit for unlimited. */
+  maxDepth?: number;
 }): Promise<WalkResult> {
-  const { root, roots, excludes, maxFiles, maxTotalBytes, protectedPrefixes } = options;
-  const result: WalkResult = { files: [], dirs: [], skipped: [], truncated: false };
+  const { root, roots, excludes, maxFiles, maxTotalBytes, protectedPrefixes, maxDepth } = options;
+  const result: WalkResult = {
+    files: [],
+    dirs: [],
+    skipped: [],
+    skipped_total: 0,
+    skipped_by_reason: {},
+    skipped_truncated: false,
+    truncated: false,
+  };
   let totalBytes = 0;
   const seen = new Set<string>();
-  const queue = roots.slice();
+  const queue = roots.map((abs) => ({ abs, depth: 0 }));
+  const depthLimited = typeof maxDepth === "number" && Number.isFinite(maxDepth);
 
   const pushSkip = (rel: string, reason: string) => {
-    if (result.skipped.length < 200) result.skipped.push({ path: rel, reason });
+    result.skipped_total += 1;
+    const key = reason.startsWith("too_large:") ? "too_large" : reason;
+    result.skipped_by_reason[key] = (result.skipped_by_reason[key] ?? 0) + 1;
+    if (result.skipped.length < WALK_SKIP_DETAIL_LIMIT) result.skipped.push({ path: rel, reason });
+    else result.skipped_truncated = true;
   };
 
   while (queue.length > 0) {
     if (result.files.length >= maxFiles || totalBytes >= maxTotalBytes) {
       result.truncated = true;
+      result.truncated_reason = result.files.length >= maxFiles ? "max_files" : "max_bytes";
       break;
     }
-    const abs = queue.shift() as string;
+    const queued = queue.shift() as { abs: string; depth: number };
+    const abs = queued.abs;
+    const depth = queued.depth;
     const rel = normalizeRel(root, abs) || ".";
     if (seen.has(abs)) continue;
     seen.add(abs);
@@ -81,7 +111,11 @@ export async function walkForSnapshot(options: {
           pushSkip(childRel, "excluded");
           continue;
         }
-        queue.push(path.join(abs, entry.name));
+        if (depthLimited && depth + 1 > (maxDepth as number)) {
+          pushSkip(childRel, "depth_limit");
+          continue;
+        }
+        queue.push({ abs: path.join(abs, entry.name), depth: depth + 1 });
       }
       continue;
     }
@@ -105,6 +139,7 @@ export async function walkForSnapshot(options: {
     }
     if (totalBytes + stat.size > maxTotalBytes) {
       result.truncated = true;
+      result.truncated_reason = "max_bytes";
       break;
     }
     totalBytes += stat.size;
