@@ -126,20 +126,21 @@ function inferHint(kind: string, data: unknown): string | undefined {
     }
     return undefined;
   }
-  if (kind === "shell_run" && data.running === true) {
+  const shellOutcomeKind = kind === "shell_run" || kind === "shell_status";
+  if (shellOutcomeKind && data.running === true) {
     const timeoutNote = data.timed_out === true ? " It exceeded its time budget but is still running." : "";
     return `Command is still running.${timeoutNote} Poll shell_status({ run_id: "${data.run_id}", wait_seconds: 5 }).`;
   }
-  if (kind === "shell_run" && data.cancelled === true) {
+  if (shellOutcomeKind && data.cancelled === true) {
     return "Command was cancelled. Check its partial stdout/stderr before deciding whether to rerun.";
   }
-  if (kind === "shell_run" && data.timed_out === true) {
+  if (shellOutcomeKind && data.timed_out === true) {
     return `Command timed out${typeof data.exit_code === "number" ? ` (exit_code ${data.exit_code})` : ""}. Read stderr, adjust the timeout or command, then rerun.`;
   }
-  if (kind === "shell_run" && typeof data.exit_code === "number" && data.exit_code !== 0) {
+  if (shellOutcomeKind && typeof data.exit_code === "number" && data.exit_code !== 0) {
     return `Command failed (exit_code ${data.exit_code}). Read stderr, fix, rerun.`;
   }
-  if (kind === "shell_run" && data.running === false && data.exit_code == null) {
+  if (shellOutcomeKind && data.running === false && data.exit_code == null) {
     return "Command stopped without an exit code. Check health and the run's stderr before retrying.";
   }
   if (kind === "file_read_ranges" && data.truncated === true) {
@@ -364,7 +365,7 @@ export function previewData(kind: string, data: unknown): unknown {
       ...(typeof data.reason === "string" ? { reason: data.reason } : {}),
     };
   }
-  if (kind === "shell_run") {
+  if (kind === "shell_run" || kind === "shell_status") {
     const tail = (value: unknown) =>
       typeof value === "string" ? truncateUtf8(value.slice(-2000), PREVIEW_BYTES).text : value;
     return {
@@ -464,7 +465,7 @@ export function buildEnvelope(
     kind,
   };
   // status reports the command outcome; ok means shell dispatch succeeded.
-  if (kind === "shell_run" && isObject(data)) {
+  if ((kind === "shell_run" || kind === "shell_status") && isObject(data)) {
     const status = commandStatus(data);
     envelope.status =
       status === "running"
@@ -476,6 +477,16 @@ export function buildEnvelope(
             : status === "unknown"
               ? "unknown"
               : "completed";
+    // While a command is alive, tell the caller exactly how to continue.
+    if (data.running === true) {
+      envelope.next_actions = [
+        {
+          tool: "shell_status",
+          arguments: { run_id: data.run_id, wait_seconds: 5 },
+          why: "poll until running=false, then read exit_code and stdout/stderr",
+        },
+      ];
+    }
   }
   if (truncated) envelope.truncated = true;
   if (limited) envelope.limited = true;

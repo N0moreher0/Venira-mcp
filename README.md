@@ -197,7 +197,7 @@ Measured: Windows + Node 24, standalone build, 2026-11-01.
 | `get_file_info` | 6.2 ms | cached |
 | `search` (literal, `*.ts`) | 11.5 ms | p95 ≈ 1.3 s (file count dependent) |
 | `health` (no DB) | 28.5 ms | |
-| `shell_run` + status | ~930 ms | 2 s wait budget dominates |
+| `shell_run` + status | spawn-bound | background returns after spawn; foreground waits for the command |
 | **First call** | **113.7 ms** | post warm-up |
 
 > Batch: 8 reads as one batch call (16.6 ms) vs 8× individual (~76 ms) — the round-trip saving
@@ -310,10 +310,12 @@ All tools return the standard envelope (`ok`, `kind`, `data`, `hint`, `elapsed_m
 
 | Tool | Purpose |
 |---|---|
-| `shell_run` | Run a command; `background: false` blocks for final output; `true` returns `run_id`. `shell`: `powershell` (Windows PowerShell 5.1), `pwsh` (PowerShell 7+), `cmd` or `bash`; omitted → `VENIRA_DEFAULT_SHELL`, else `cmd` on Windows and `$SHELL`/`bash` elsewhere |
+| `shell_run` | Run a command. Default `background: true` returns promptly with `run_id`/`kill_key`; `background: false` blocks until exit and returns final `stdout/stderr`. `shell`: `powershell` (Windows PowerShell 5.1), `pwsh` (PowerShell 7+), `cmd` or `bash`; omitted → `VENIRA_DEFAULT_SHELL`, else `cmd` on Windows and `$SHELL`/`bash` elsewhere |
 | `shell_status` | Poll a running command (not queued, not audit-logged) |
 | `shell_cancel` | Kill a running command by `run_id` |
 | `shell_cancel_session` | Kill all shell runs in this session |
+
+Both `shell_run` and `shell_status` always carry `stdout`/`stderr` plus the bounded `stdout_tail`/`stderr_tail` aliases (foreground/finished output is complete up to the cap; a running/background result is the available tail). The top-level envelope `status` is `running` while the command is alive, and running results add `hint` + `next_actions` for polling.
 
 **Repeated-failure guard.** A shell invocation is fingerprinted (normalized command, shell, resolved cwd and the non-secret inputs; `secret_env` contributes its names only) and the fingerprint is remembered per session when the run fails or times out. The identical invocation is then **not** run again: the call fails with `repeated_failure` and carries `data.previous` (exit code, timed-out flag, bounded stderr tail, failure count). Nothing is stored but the hash - never the command text, never a secret value - so a repeat with secrets is reported as "same command and inputs", never as an exact match of the secret values. Change the command, the shell, the cwd or the inputs and it runs normally; a deliberate rerun of the identical command is `retry_failed: true`. A successful run clears the memory.
 
@@ -576,7 +578,7 @@ Failure:
 { "ok": false, "status": "failed", "error": { "code": "not_found", "message": "…", "retryable": false }, "hint": "Check with list_files first", "next_actions": [{ "tool": "list_files", "arguments": { "relative_path": "." } }] }
 ```
 
-`ok` describes the tool operation. For `shell_run`, a command that ran and exited non-zero still has `ok: true`, while `status` names the command outcome: `completed`, `failed`, `running`, `cancelled` or `unknown`. `hint` says what to do next. A read batch with failed items reports top-level `ok: false`, `status: partial`, and `error.code: batch_partial_failure`; inspect `data.responses` for each result.
+`ok` describes the tool operation. For `shell_run` and `shell_status`, a command that ran and exited non-zero still has `ok: true`, while `status` names the command outcome: `completed`, `failed`, `running`, `cancelled` or `unknown`. `hint` says what to do next. A read batch with failed items reports top-level `ok: false`, `status: partial`, and `error.code: batch_partial_failure`; inspect `data.responses` for each result.
 
 **Timestamps and ordering.** Every timestamp a tool reports is epoch **milliseconds** and says so in its field name (`started_at_ms`, `completed_at_ms`, `created_at_ms`, `timestamp_ms`); the only exception is the `since_unix` filter of `read_audit`, which takes seconds. Every "recent list" reads **newest first**: the audit rows, the checkpoints and the trace buffer.
 
@@ -594,7 +596,7 @@ Venira MCP rules:
 2. Read with `read_file` — `relative_path` for a single file, or `requests[]` (max 8) to read several files in one call. Never re-read a file a tool already returned.
 3. Prefer edit_file over write_file; pass `reason` on every mutation.
 4. Snapshot before multi-file or destructive changes.
-5. Short commands: shell_run with background: false. Long jobs: background: true, then poll shell_status.
+5. Shell: default background returns promptly with run_id; poll shell_status until running=false. Short commands whose output you need now: background: false (keep it well below the execute_js/snippet timeout).
 6. Do not call execute_js unless the user asked for JS; in `ask` mode it needs per-call approval. Network access is always open in every mode; in `semi-auto` the filesystem is limited to the workspace and the environment is scrubbed, in `auto` the containment is dropped.
 7. On failure, follow the envelope's hint. Treat ok:false + retryable:false as final.
 8. Report only what the tool returned.

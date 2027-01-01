@@ -52,10 +52,12 @@ const project = (await load("tools/project.ts")) as typeof import("../tools/proj
 type Handler = (args: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }>;
 let executeJsHandler: Handler | undefined;
 let readAuditHandler: Handler | undefined;
+let shellStatusHandler: Handler | undefined;
 const fakeServer = {
   registerTool: (name: string, _cfg: unknown, handler?: Handler) => {
     if (name === "execute_js") executeJsHandler = handler;
     if (name === "read_audit") readAuditHandler = handler;
+    if (name === "shell_status") shellStatusHandler = handler;
   },
   // The real McpServer always exposes `.server`; shell_run asks it whether the
   // client can elicit approvals. No `elicitation` capability => the CLI
@@ -175,6 +177,36 @@ console.log("AFTER:" + String(after.data && after.data.running));
   assert.ok(stdout.includes("GOOD:true/"), `the right kill_key must be accepted: ${stdout}`);
   assert.ok(stdout.includes('"accepted":true'), `cancel must be accepted: ${stdout}`);
   assert.ok(stdout.includes("AFTER:false"), `the cancelled run must be stopped: ${stdout}`);
+});
+
+await check("integration: a background shell run is polled inside the snippet", async () => {
+  const { stdout } = await run(`
+const started = await venira.shell("npm --version");
+const runId = started.data && started.data.run_id;
+const polled = await venira.shellStatus(runId, { wait_seconds: 3 });
+console.log("IN-SNIPPET:" + started.ok + "/" + String(started.data && started.data.running) + "/" + String(polled.data && polled.data.running));
+`);
+  assert.ok(
+    /IN-SNIPPET:true\/(?:true|false)\/false/.test(stdout),
+    "the background run must be readable with shellStatus inside the snippet: " + stdout,
+  );
+});
+
+await check("integration: a background run started in a snippet is pollable from the next turn", async () => {
+  assert.ok(shellStatusHandler, "registerProjectTools must register shell_status");
+  const { stdout } = await run(`
+const started = await venira.shell("npm --version");
+console.log("NEXT-TURN:" + String(started.data && started.data.run_id));
+`);
+  const match = stdout.match(/NEXT-TURN:([a-f0-9-]+)/);
+  assert.ok(match, "the snippet must print the run id: " + stdout);
+  const call = await shellStatusHandler({ run_id: match[1], wait_seconds: 5 });
+  const envelope = JSON.parse(call.content[0]?.text ?? "{}") as Record<string, any>;
+  assert.equal(envelope.ok, true, "the outer shell_status must answer ok: " + JSON.stringify(envelope).slice(0, 300));
+  assert.equal(envelope.data.running, false, "the background run must be finished by the next turn");
+  assert.equal(envelope.data.exit_code, 0, "npm --version must exit 0");
+  assert.equal(typeof envelope.data.stdout, "string", "the poll must expose the canonical stdout field");
+  assert.equal(typeof envelope.data.stdout_tail, "string", "the poll must expose the stdout_tail alias");
 });
 
 await check("integration: sub-ops carry parent_call_id = the execute_js request id", async () => {

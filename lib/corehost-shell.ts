@@ -41,6 +41,10 @@ import { shellRuns, pruneShellRuns, TAIL_LIMIT, MAX_OUTPUT_BYTES, trimTail, appe
  *  shell path (see opShellRun). */
 const CLOSE_GRACE_MS = 3000;
 
+/** A background shell_run returns this long after spawn: long enough for a
+ *  fast command to finish, short enough that a slow job is not held up. */
+const ASYNC_PROMPT_RETURN_MS = 500;
+
 function defaultShellForPlatform(): string {
   return hostDefaultShell();
 }
@@ -632,24 +636,23 @@ export async function opShellRun(
     // cap here: the only bound is timeout_ms (plus the tool-call budget).
     await Promise.race([run.closedPromise, foregroundReleased]);
   } else {
-    // Async: wait briefly for the process to actually start (or fail
-    // immediately), then return the run_id for polling.
+    // Async: wait briefly for the process to actually start, fail, or finish a
+    // fast command, then return the run_id for polling. The 2 s cap used to
+    // freeze slow background commands behind a fixed delay; now the path
+    // returns as soon as it knows the outcome (bounded by
+    // ASYNC_PROMPT_RETURN_MS), and a genuinely slow command is still
+    // running:true after the grace period.
+    const deadline = Date.now() + ASYNC_PROMPT_RETURN_MS;
     await new Promise<void>((resolve) => {
       const check = () => {
-        if (!run.running || run.exit_code !== null) resolve();
-        else setTimeout(check, 50);
+        if (!run.running || run.exit_code !== null || spawnError || Date.now() >= deadline) resolve();
+        else setTimeout(check, 25);
       };
-      setTimeout(check, 50);
-      setTimeout(resolve, 2000);
+      setTimeout(check, 25);
     });
-    // A fast background command (echo, git status, git add) can finish between
-    // two poll ticks: exit already set running=false / exit_code, but the
-    // tails are only trimmed by close (stdio flushed). Returning inside that
-    // window reported running:false with empty stdout_tail/stderr_tail forever
-    // (roadmap P1), while the same command with background:0 always carried
-    // full output. Wait for close when the run is already done: the stuck-
-    // pipe grace timer in the exit handler resolves it, so this cannot hang;
-    // the small extra cap is only insurance.
+    // A fast background command can finish before close flushes stdio. When the
+    // run is already done, wait for close (bounded by the stuck-pipe grace
+    // timer) so the tails are final instead of empty.
     if (!run.running && run.exit_code !== null) {
       await Promise.race([
         run.closedPromise,
@@ -693,6 +696,10 @@ export async function opShellRun(
     redactSecretText(foreground ? run.stdout_full : run.stdout_tail),
     redactSecretText(foreground ? run.stderr_full : run.stderr_tail),
   ]);
+  const [finalTailStdout, finalTailStderr] = await Promise.all([
+    redactSecretText(run.stdout_tail),
+    redactSecretText(run.stderr_tail),
+  ]);
 
   return {
     status: "completed",
@@ -703,21 +710,16 @@ export async function opShellRun(
         kill_key: run.kill_key,
         running: run.running,
         exit_code: run.exit_code,
-        ...(foreground
-          ? {}
-          : {
-              stdout_tail: finalStdout.text,
-              stderr_tail: finalStderr.text,
-            }),
+        // Canonical fields: the final output when finished, the available tail
+        // while still running or background. The *_tail aliases keep the
+        // bounded view explicit for both cases.
+        stdout: finalStdout.text,
+        stderr: finalStderr.text,
+        stdout_tail: finalTailStdout.text,
+        stderr_tail: finalTailStderr.text,
         truncated: run.stdout_full.length >= MAX_OUTPUT_BYTES || run.stderr_full.length >= MAX_OUTPUT_BYTES,
         dropped_bytes: run.dropped_bytes,
         timed_out: run.timed_out,
-        ...(foreground
-          ? {
-              stdout: finalStdout.text,
-              stderr: finalStderr.text,
-            }
-          : {}),
         ...(secretNames.length > 0 ? { secret_env: secretNames } : {}),
         ...(binary.path ? { shell_path: binary.path } : {}),
         shell_kind: shellKind,
@@ -776,6 +778,8 @@ export async function opShellStatus(
         running: run.running,
         exit_code: run.exit_code,
         cancelled: run.cancelled,
+        stdout: stdoutTail.text,
+        stderr: stderrTail.text,
         stdout_tail: stdoutTail.text,
         stderr_tail: stderrTail.text,
         truncated: run.stdout_full.length >= MAX_OUTPUT_BYTES || run.stderr_full.length >= MAX_OUTPUT_BYTES,

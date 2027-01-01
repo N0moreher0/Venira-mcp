@@ -134,9 +134,11 @@ source edits** or the MCP tools serve the old build.
   `dry_run=true` first, then `verify=true, delete_extra=false`; never `delete_extra=true`.
 - Pass `reason` ("why", <=400 chars) on every write/edit/delete/snapshot/PR/CI call — it lands in
   the audit trail.
-- `shell_run` returns `run_id`; poll `shell_status` until `running=false`, or use
-  `background: false` for short commands whose output you need now. `ok=true` only means the call
-  completed — read `status`/`exit_code`.
+- `shell_run` is background by default and returns promptly with `run_id` + `kill_key` after
+  spawn; poll `shell_status` until `running=false`, or use `background: false` for short commands
+  whose output you need now. Inside `execute_js`, poll with `venira.shellStatus(runId, { wait_seconds })`
+  while budget remains, or the outer `shell_status` next turn. `ok=true` only means the call
+  completed — read `status`/`running`/`exit_code`.
 - `approval_required`: stop, show the user `approval_id` and `approve_command`, retry once after
   they confirm. Never approve it yourself and never loop.
 - Treat `ok:false` + `retryable:false` as final; follow the envelope's `hint`/`next_actions`.

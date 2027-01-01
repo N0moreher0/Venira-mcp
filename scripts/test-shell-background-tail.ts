@@ -48,6 +48,9 @@ type RunData = {
   run_id: string;
   running: boolean | null;
   exit_code: number | null;
+  timed_out?: boolean;
+  stdout?: string;
+  stderr?: string;
   stdout_tail?: string;
   stderr_tail?: string;
 };
@@ -81,6 +84,12 @@ await check("a fast background command reports its stdout on the first envelope"
       /bg-tail-marker/,
       `run ${i}: stdout_tail must carry the echo output once running:false`,
     );
+    assert.match(
+      data.stdout ?? "",
+      /bg-tail-marker/,
+      `run ${i}: the canonical stdout field must carry the echo output`,
+    );
+    assert.equal(typeof (data.stderr ?? ""), "string", `run ${i}: stderr must be present even when empty`);
   }
 });
 
@@ -95,10 +104,24 @@ await check("a fast background failure reports its stderr on the first envelope"
     (data.stderr_tail ?? "").length > 0,
     "stderr_tail must carry the error once running:false",
   );
+  assert.ok(
+    (data.stderr ?? "").length > 0,
+    "the canonical stderr field must carry the error once running:false",
+  );
+});
+
+await check("foreground short commands expose stdout/stderr alongside the tail aliases", async () => {
+  const data = await attempt("echo fg-marker", { background: 0 });
+  assert.equal(data.running, false);
+  assert.equal(data.exit_code, 0);
+  assert.match(data.stdout ?? "", /fg-marker/, "foreground output must land in the canonical stdout field");
+  assert.match(data.stdout_tail ?? "", /fg-marker/, "foreground output must also remain available as stdout_tail");
+  assert.equal(typeof (data.stderr ?? ""), "string");
+  assert.equal(typeof (data.stderr_tail ?? ""), "string");
 });
 
 await check("a slow background command still returns running:true without waiting", async () => {
-  // npm startup + a 4 s sleep: well past the 2 s async wait cap.
+  // npm startup + a 4 s sleep: well past the async return grace.
   const waitCmd = "npm test > slow-out.txt";
   const started = Date.now();
   const data = await attempt(waitCmd);
@@ -108,12 +131,32 @@ await check("a slow background command still returns running:true without waitin
     true,
     `the slow command must still be running in the envelope; got ${JSON.stringify(data).slice(0, 500)}`,
   );
-  assert.ok(elapsed < 4000, `the async path must return fast, took ${elapsed}ms`);
+  assert.ok(elapsed < 2000, `the async path must return fast, took ${elapsed}ms`);
+  assert.equal(typeof (data.stdout ?? ""), "string", "a running background command must still expose stdout");
   // Poll once: by now 'close' has fired and the tail must be readable.
   const status = await shellModule.opShellStatus({ run_id: data.run_id, wait_seconds: 8 });
-  const sdata = (status.result?.data ?? {}) as { running: boolean | null; stdout_tail?: string };
+  const sdata = (status.result?.data ?? {}) as { running: boolean | null; stdout?: string; stderr?: string; stdout_tail?: string; stderr_tail?: string };
   assert.equal(sdata.running, false, "the slow command must finish within the poll wait");
-  assert.ok(typeof sdata.stdout_tail === "string", "poll must expose stdout_tail");
+  assert.equal(typeof sdata.stdout, "string", "poll must expose the canonical stdout field");
+  assert.equal(typeof sdata.stderr, "string", "poll must expose the canonical stderr field");
+  assert.equal(typeof sdata.stdout_tail, "string", "poll must expose stdout_tail");
+  assert.equal(typeof sdata.stderr_tail, "string", "poll must expose stderr_tail");
+});
+
+await check("a timed-out background command reports timed_out after polling", async () => {
+  const data = await attempt("npm test > timeout-out.txt", { timeout_s: 1 });
+  if (data.running === true) {
+    // The hard timeout fires shortly after the 500 ms return grace.
+    const status = await shellModule.opShellStatus({ run_id: data.run_id, wait_seconds: 3 });
+    const sdata = (status.result?.data ?? {}) as { running: boolean | null; timed_out?: boolean; exit_code: number | null };
+    assert.equal(sdata.running, false, "the timed-out command must stop inside the poll wait");
+    assert.equal(sdata.timed_out, true, "the run must be marked timed_out");
+    assert.ok(sdata.exit_code === null || sdata.exit_code !== 0, "a timed-out run must not exit 0");
+  } else {
+    assert.equal(data.running, false);
+    assert.equal(data.timed_out, true, "the run must be marked timed_out");
+    assert.ok(data.exit_code === null || data.exit_code !== 0, "a timed-out run must not exit 0");
+  }
 });
 
 console.log(`\n${failures.length === 0 ? "PASS" : "FAIL"}: ${checks - failures.length}/${checks} checks`);

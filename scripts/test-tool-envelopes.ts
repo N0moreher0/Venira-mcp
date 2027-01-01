@@ -203,6 +203,48 @@ try {
     assert.equal(cancelled.status, "cancelled");
     assert.match(cancelled.hint, /cancelled/);
   });
+  await check("shell_running_carries_status_and_polling_next_actions", () => {
+    for (const kind of ["shell_run", "shell_status"]) {
+      const env = output.buildEnvelope(kind, {
+        status: "completed",
+        result: {
+          kind,
+          data: {
+            run_id: "r-running",
+            running: true,
+            exit_code: null,
+            stdout: "",
+            stderr: "",
+            stdout_tail: "",
+            stderr_tail: "",
+          },
+        },
+      }) as Record<string, any>;
+      assert.equal(env.status, "running", `${kind} while the command is alive must report running`);
+      assert.equal(env.next_actions?.[0]?.tool, "shell_status", `${kind} running must suggest polling shell_status`);
+      assert.equal(env.next_actions?.[0]?.arguments?.run_id, "r-running");
+      assert.match(String(env.hint), /still running/i);
+    }
+  });
+
+  await check("shell_status_reports_the_same_outcome_statuses", () => {
+    const failed = output.buildEnvelope("shell_status", {
+      status: "completed",
+      result: { kind: "shell_status", data: { run_id: "r1", running: false, exit_code: 7, timed_out: false } },
+    }) as Record<string, any>;
+    const timedOut = output.buildEnvelope("shell_status", {
+      status: "completed",
+      result: { kind: "shell_status", data: { run_id: "r1", running: false, exit_code: -1, timed_out: true } },
+    }) as Record<string, any>;
+    const cancelled = output.buildEnvelope("shell_status", {
+      status: "completed",
+      result: { kind: "shell_status", data: { run_id: "r1", running: false, exit_code: -1, cancelled: true } },
+    }) as Record<string, any>;
+    assert.equal(failed.status, "failed");
+    assert.equal(timedOut.status, "failed");
+    assert.match(timedOut.hint, /timed out/i);
+    assert.equal(cancelled.status, "cancelled");
+  });
 
   // ---- 3b. Full and compact output ---------------------------------------
   await check("compact_mode_only_marks_real_trimming", () => {

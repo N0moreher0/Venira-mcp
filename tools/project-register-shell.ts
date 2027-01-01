@@ -34,7 +34,7 @@ export function registerShellTools(server: McpServer, deps: ShellToolsDeps): voi
         "Shell run",
         {
           speed_profile:
-            "background=true returns in ~5 ms, run time is up to the command; " +
+            "background=true (default) returns promptly after spawn with run_id; " +
             "background=false blocks for the whole run (bounded by timeout_s, default 10 min).",
           batch_safe: false,
         },

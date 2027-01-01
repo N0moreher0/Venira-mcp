@@ -36,8 +36,8 @@ export const backgroundFlag = z
   .transform((value) => parseBackgroundFlag(value))
   .meta({ type: "boolean" })
   .describe(
-    "true = background (default): return immediately with run_id. " +
-      "false = foreground: block until the command exits, then return the final stdout/stderr in this call.",
+    "true = background (default): returns promptly with run_id after spawn. " +
+      "false = foreground: blocks until the command exits (bounded by timeout_s), then returns final stdout/stderr.",
   );
 /**
  * `reason` rule (item 16): optional on every tool, audit-logged when provided.
